@@ -37,6 +37,7 @@ import {
 	WEAPON_TYPES_TO_IGNORE,
 	weaponParamsDir,
 	weaponRowIdToFileName,
+	withParamDefaults,
 } from "./utils";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -606,14 +607,9 @@ function parametersToMainWeaponResult(
 			? params.DamageParam?.ValueMax
 			: undefined;
 
-	const MoveSpeed_Charge = () => {
-		if (weapon.Id === 4010) return 0.062;
-
-		return (
-			params.WeaponParam?.MoveSpeed_Charge ??
-			params.spl__WeaponSaberParam?.SwingParam?.ChargeMoveVelLimit
-		);
-	};
+	const MoveSpeed_Charge = () =>
+		params.WeaponParam?.MoveSpeed_Charge ??
+		params.spl__WeaponSaberParam?.SwingParam?.ChargeMoveVelLimit;
 
 	const DamageParam_ValueMax = () => {
 		if (DamageParam_ValueDirect) return undefined;
@@ -725,6 +721,9 @@ function parametersToMainWeaponResult(
 		overwrites: resolveOverwrites(params),
 		...rangeParams,
 		TripleShotSpanFrame: params.WeaponParam?.TripleShotSpanFrame,
+		...fireRateParams(params),
+		...splatlingParams(params),
+		...brellaCanopyParams(params),
 		WeaponSpeedType:
 			params.MainWeaponSetting?.WeaponSpeedType === "Mid"
 				? undefined
@@ -801,14 +800,14 @@ function parametersToMainWeaponResult(
 			params.WideSwingUnitGroupParam?.DamageParam?.Inside?.DamageMaxValue,
 			params.WideSwingUnitGroupParam?.DamageParam?.Outside?.DamageMaxValue,
 		),
-		CanopyHP:
-			params.spl__BulletShelterCanopyParam?.CanopyHP ??
-			(weapon.Id === 6000 || weapon.Id === 6001 || weapon.Id === 6005
-				? 5000
-				: undefined),
+		CanopyHP: params.spl__BulletShelterCanopyParam?.CanopyHP,
 		ChargeFrameFullCharge:
 			params.WeaponParam?.ChargeFrameFullCharge ??
-			params.spl__WeaponStringerParam?.ChargeParam?.ChargeFrameFullCharge,
+			(params.WeaponParam?.$type === "spl__WeaponSpinnerParam"
+				? params.WeaponParam.ChargeFrame_Second
+				: undefined) ??
+			params.spl__WeaponStringerParam?.ChargeParam?.ChargeFrameFullCharge ??
+			params.spl__WeaponSaberParam?.ChargeParam?.ChargeFrameFullCharge,
 		KeepChargeFullFrame:
 			KeepChargeFullFrame !== 1 ? KeepChargeFullFrame : undefined,
 		Jump_DegSwerve: params.WeaponParam?.Jump_DegSwerve,
@@ -823,7 +822,8 @@ function parametersToMainWeaponResult(
 			params.WeaponParam?.InkRecoverStop ??
 			params.WeaponSwingParam?.InkRecoverStop ??
 			params.spl__WeaponSaberParam?.SwingParam?.InkRecoverStop ??
-			params.spl__WeaponShelterShotgunParam?.InkRecoverStop,
+			params.spl__WeaponShelterShotgunParam?.InkRecoverStop ??
+			params.spl__WeaponStringerParam?.ChargeParam?.InkRecoverStop,
 		InkRecoverStop_WeaponVerticalSwingParam:
 			params.WeaponVerticalSwingParam?.InkRecoverStop,
 		InkRecoverStop_WeaponWideSwingParam:
@@ -831,7 +831,12 @@ function parametersToMainWeaponResult(
 		InkConsume,
 		InkConsumeVariable: params.VariableWeaponParam?.InkConsume,
 		InkConsumeSlosher,
-		InkConsumeFullCharge: params.WeaponParam?.InkConsumeFullCharge,
+		// Snipewriter's full charge is split into several shots
+		InkConsumeFullCharge:
+			params.WeaponParam?.InkConsumeFullCharge === undefined
+				? undefined
+				: params.WeaponParam.InkConsumeFullCharge /
+					(params.WeaponDivideChargerParam?.FullChargeDivideNum ?? 1),
 		InkConsumeMinCharge:
 			params.WeaponParam?.InkConsumeMinCharge ??
 			params.spl__WeaponStringerParam?.ChargeParam?.InkConsumeMinCharge,
@@ -853,6 +858,59 @@ function parametersToMainWeaponResult(
 		InkConsumeFullCharge_ChargeParam:
 			params.spl__WeaponSaberParam?.ChargeParam?.InkConsumeFullCharge ??
 			params.spl__WeaponStringerParam?.ChargeParam?.InkConsumeFullCharge,
+	};
+}
+
+// these weapons share the shooter's shot timer: holding fire shoots every RepeatFrame frames
+const REPEAT_FRAME_WEAPON_PARAM_TYPES = [
+	"spl__WeaponShooterParam",
+	"spl__WeaponManeuverParam",
+	"spl__WeaponSpinnerParam",
+];
+
+function fireRateParams(params: any) {
+	if (!REPEAT_FRAME_WEAPON_PARAM_TYPES.includes(params.WeaponParam?.$type)) {
+		return {};
+	}
+
+	return {
+		RepeatFrame: params.WeaponParam.RepeatFrame,
+		RepeatFrame_Variable:
+			params.VariableWeaponParam?.RepeatFrame ??
+			params.VariableShotParam?.RepeatFrame,
+	};
+}
+
+function splatlingParams(params: any) {
+	if (params.WeaponParam?.$type !== "spl__WeaponSpinnerParam") return {};
+
+	// Ballpoint Splatling has no separate first ring
+	const hasFirstRing = params.WeaponParam.MaxShootingFrame_First > 1;
+
+	return {
+		ChargeFrame_First: hasFirstRing
+			? params.WeaponParam.ChargeFrame_First
+			: undefined,
+		MaxShootingFrame_First: hasFirstRing
+			? params.WeaponParam.MaxShootingFrame_First
+			: undefined,
+		MaxShootingFrame_Second: params.WeaponParam.MaxShootingFrame_Second,
+	};
+}
+
+function brellaCanopyParams(params: any) {
+	const canopy = params.spl__BulletShelterCanopyParam;
+	if (!canopy) return {};
+
+	const canLaunch = params.spl__WeaponShelterCanopyParam?.IsCanopyShot;
+
+	return {
+		CanopyCureHPPerFrame: canopy.CanopyCureHPPerFrame,
+		CanopyDamage: canLaunch ? canopy.CanopyDamage : undefined,
+		CanopyDamageIntervalFrame: canLaunch
+			? canopy.CanopyDamageIntervalFrame
+			: undefined,
+		CanopyNakedFrame: params.spl__WeaponShelterCanopyParam?.CanopyNakedFrame,
 	};
 }
 
@@ -893,27 +951,97 @@ function parametersToSubWeaponResult(
 			: params.BlastParam?.DistanceDamage,
 		DirectDamage:
 			params.MoveParam?.DirectDamage ?? params.MoveParam?.DamageDirectHit,
+		// Splash Wall's HP scales with Sub Power Up and is in the overwrites instead
+		ObjectHP:
+			typeof params.MoveParam?.MaxHP === "number"
+				? params.MoveParam.MaxHP
+				: undefined,
 		DistanceDamage_BlastParamArray: params.MoveParam?.BlastParamArray?.map(
 			(b: any) => b.DistanceDamage,
 		),
 		DistanceDamage_BlastParamChase: params.BlastParamChase?.DistanceDamage,
 		DistanceDamage_SplashBlastParam:
 			params.BlastParamChase?.SplashBlastParam?.DistanceDamage,
+		Reach_ThrowDistance: subWeaponThrowDistance(subWeapon, params),
 	};
 }
 
-// Thrown targeting specials (Booyah Bomb, Super Chump, Triple Inkstrike, Ultra Stamp) are player-aimed
-// with no throw-distance param, so their fly range is a per-special constant, all Booyah Bomb's value for now.
-const BOOYAH_BOMB_FLY_DISTANCE = 27;
-const SUPER_CHUMP_FLY_DISTANCE = 30;
-const TRIPLE_INKSTRIKE_FLY_DISTANCE = 28;
-const ULTRA_STAMP_FLY_DISTANCE = 24;
+/**
+ * How far the sub lands from its thrower on flat ground at 0 AP of Sub Power Up, for the map
+ * planner (`app/features/map-planner/core/PlanReach.ts`). Thrown subs share the bomb throw of the
+ * thrown specials (`PlayerSubActionBombThrow`, see `throwDistance`) with their own pitch curve,
+ * Angle Shooter flies straight `FlyingFrame` frames, bouncing off what it hits. Ink Mine and Squid
+ * Beakon are put down where the player stands, and Curling Bomb's slide isn't traced, so none.
+ */
+function subWeaponThrowDistance(subWeapon: SubWeapon, params: any) {
+	const moveParam = params.MoveParam;
+
+	switch (subWeapon.__RowId) {
+		case "LineMarker": {
+			const speed = moveParam?.SpawnSpeedZSpecUp?.Low;
+			const frames = moveParam?.FlyingFrame;
+			if (speed === undefined || frames === undefined) return undefined;
+
+			return Math.round(speed * frames * 100) / 100;
+		}
+		case "Shield":
+			return throwDistance(moveParam, { pitchCurve: FLAT_PITCH_CURVE });
+		case "Bomb_Curling":
+		case "Beacon":
+		case "Trap":
+			return undefined;
+		default:
+			return throwDistance(moveParam);
+	}
+}
+
 // not in the params, value from the "Calculating weapon range" community sheet
 const CRAB_TANK_CANNON_SPAWN_SPEED = 2;
 
-// Range circles for the map planner (see app/features/comp-analyzer/core/SpecialWeaponRange.ts):
-// travel distance plus blast, or a single effect radius. Global (Tenta Missiles, Killer Wail), placed/utility
-// (Big Bubbler, Tacticooler, Ink Storm, Ink Vac) and circle-less (Kraken Royale, Splattercolor Screen) specials are left out.
+// Program defaults of params the files leave out, from the 12.0.0 program (splat3 source-ext
+// `output/defaults-raw.json`). Throwing and the specials' movement were traced in its
+// `notes/special-throws` and `notes/special-shapes`.
+const THROW_MOVE_DEFAULTS = {
+	SpawnSpeedY: 0,
+	SpawnSpeedYWorldMin: -5,
+	FlyGravity: 0.016,
+	FlyPositionAirResist: 0.05866,
+};
+const INK_STORM_CLOUD_DEFAULTS = { CloudMoveSpeed: 0.06, RainWaitFrame: 15 };
+const SUPER_CHUMP_PIPE_DEFAULTS = { SideRadius: 18 };
+const TRIZOOKA_PITCH_DEGREES = { min: -50, max: 50 };
+const TRIZOOKA_SHOT_FORWARD_OFFSET = 0.18;
+/** From the wall's collision shape (actor pack `Wsp_ChimneyWall`), WallWidth sizes only an unused box */
+const SPLATTERCOLOR_SCREEN_WALL_HALF_WIDTH = 11.2;
+const ZIPCASTER_HOOK_BLAST_DEFAULTS = {
+	HookBlastRadiusRt_MoveLenMin: 0.714,
+	HookBlastMoveLen_Min: 6,
+	HookBlastMoveLen_Max: 15,
+};
+const BOOYAH_BOMB_GO_STRAIGHT_FRAME = 17;
+const ULTRA_STAMP_THROW_GO_STRAIGHT_FRAME = 8;
+
+// Aim pitch (degrees) against the pitch ratio of the right stick / gyro, SplPlayer's
+// `spl__BulletShotDirAllInkActionParam` (in the game files, not in Leanny's dump): thrown specials
+// have their own entry, Triple Inkstrike falls back to the class default. The thrown subs share
+// the thrown specials' curve, Splash Wall is always thrown flat.
+const THROWN_SPECIAL_PITCH_CURVE = { max: 50, horizon: 0, min: -80 };
+const DEFAULT_PITCH_CURVE = { max: 75, horizon: 5, min: -70 };
+const FLAT_PITCH_CURVE = { max: 0, horizon: 0, min: 0 };
+const PITCH_CURVE_K = { max: 0.152, horizon: 0.17, min: 0.178 };
+
+// Where a throw starts from the player's feet: 1.1 up plus an offset (up, forward) turned with the
+// aim pitch, see `throwDistance`
+const PLAYER_THROW_OFFSET = { up: 0, forward: 0.18 };
+const BOOYAH_BOMB_THROW_OFFSET = { up: 0.756, forward: -0.144 };
+/** Booyah Bomb's extra start height (0.8) on top of the player hovering `HoverAltitude` (4) above the ground */
+const BOOYAH_BOMB_THROW_HEIGHT = 0.8 + 4;
+const ULTRA_STAMP_THROW_OFFSET = { up: 1, forward: -0.5 };
+
+// Range circles of the comp analyzer and the map planner's reach (see
+// app/features/comp-analyzer/core/SpecialWeaponRange.ts and app/features/map-planner/core/PlanReach.ts):
+// travel distance plus blast, or a single effect radius, and for the planner what thrown and aimed
+// specials do where they land. All at 0 AP of Special Power Up.
 function specialWeaponRangeParams(
 	specialWeapon: SpecialWeapon,
 	rawParams: any,
@@ -936,7 +1064,10 @@ function specialWeaponRangeParams(
 	switch (specialWeapon.__RowId) {
 		case "SpUltraShot": // Trizooka
 			return {
-				...trajectoryFromMoveParam(rawParams.MoveParam),
+				Range_Distance: shotDistance(
+					rawParams.MoveParam,
+					rawParams.CollisionParam,
+				),
 				Range_BlastRadius: outerBlastDistance(rawParams.BlastParam),
 			};
 		case "SpJetpack": // Inkjet (shot flies straight for a fixed distance)
@@ -952,47 +1083,395 @@ function specialWeaponRangeParams(
 					rawParams.CannonParam?.BlastParam,
 				),
 			};
-		case "SpNiceBall": // Booyah Bomb (thrown, then bursts on impact)
+		case "SpNiceBall": {
+			// Booyah Bomb (thrown while hovering, then bursts on impact)
+			const distance = throwDistance(rawParams.MoveParam, {
+				offset: BOOYAH_BOMB_THROW_OFFSET,
+				extraHeight: BOOYAH_BOMB_THROW_HEIGHT,
+				goStraightFrame: BOOYAH_BOMB_GO_STRAIGHT_FRAME,
+			});
 			return {
-				Range_Distance: BOOYAH_BOMB_FLY_DISTANCE,
+				Range_Distance: distance,
 				Range_BlastRadius: rawParams.BlastParam?.DamageRadiusEnd,
+				Reach_ThrowDistance: distance,
 			};
-		case "SpFirework": // Super Chump (thrown, chumps burst on impact)
+		}
+		case "SpFirework": // Super Chump (decoys launched to a target 18-35 ahead, bursting on impact)
 			return {
-				Range_Distance: SUPER_CHUMP_FLY_DISTANCE,
+				Range_Distance: rawParams.WeaponParam?.TargetCenterDistanceMax,
 				Range_BlastRadius: outerBlastDistance(rawParams.IceParam?.BlastParam),
+				Reach_ThrowDistance: rawParams.WeaponParam?.TargetCenterDistanceMax,
+				Reach_ThrowMinDistance: rawParams.WeaponParam?.TargetCenterDistanceMin,
+				Reach_SpreadSideRadius:
+					rawParams.PipeParam?.SideRadius ??
+					SUPER_CHUMP_PIPE_DEFAULTS.SideRadius,
+				Reach_SpreadDepthRadius: rawParams.PipeParam?.DepthRadius,
 			};
-		case "SpTripleTornado": // Triple Inkstrike (thrown beacons, strikes burst)
+		case "SpTripleTornado": {
+			// Triple Inkstrike (thrown beacons, strikes burst)
+			const distance = throwDistance(rawParams.MoveParam, {
+				pitchCurve: DEFAULT_PITCH_CURVE,
+			});
 			return {
-				Range_Distance: TRIPLE_INKSTRIKE_FLY_DISTANCE,
+				Range_Distance: distance,
 				Range_BlastRadius: rawParams.BlastParam?.DamageRadiusEnd,
+				Reach_ThrowDistance: distance,
 			};
-		case "SpUltraStamp": // Ultra Stamp (thrown stamp bursts on impact)
+		}
+		case "SpUltraStamp": {
+			// Ultra Stamp (thrown stamp bursts on impact)
+			const distance = throwDistance(rawParams.ThrowMoveParam, {
+				offset: ULTRA_STAMP_THROW_OFFSET,
+				goStraightFrame: ULTRA_STAMP_THROW_GO_STRAIGHT_FRAME,
+			});
 			return {
-				Range_Distance: ULTRA_STAMP_FLY_DISTANCE,
+				Range_Distance: distance,
 				Range_BlastRadius: outerBlastDistance(rawParams.ThrowBlastParam),
+				Reach_ThrowDistance: distance,
 			};
-		case "SpSuperHook": // Zipcaster (grapple reach)
-			return { Range_Radius: rawParams.WeaponParam?.MaxLengthHook };
-		case "SpShockSonar": // Wave Breaker (tracking wave max radius, base Special Power Up)
+		}
+		case "SpSuperHook": {
+			// Zipcaster: zips to the hook point and blasts there, smaller after a short zip
+			const weapon = {
+				...ZIPCASTER_HOOK_BLAST_DEFAULTS,
+				...rawParams.WeaponParam,
+			};
 			return {
-				Range_Radius:
-					rawParams.spl__BulletSpShockSonarParam?.WaveParam?.MaxRadius?.Low,
+				Range_Radius: weapon.MaxLengthHook,
+				Reach_ThrowMinDistance: weapon.MinLengthHook_Floor,
+				Reach_HookBlastRadius: outerBlastDistance(rawParams.HookBlastParam),
+				Reach_HookBlastShortRate: weapon.HookBlastRadiusRt_MoveLenMin,
+				Reach_HookBlastShortLength: weapon.HookBlastMoveLen_Min,
+				Reach_HookBlastFullLength: weapon.HookBlastMoveLen_Max,
 			};
-		case "SpSkewer": // Reefslider (lethal blast)
+		}
+		case "SpShockSonar": {
+			// Wave Breaker (tracking wave max radius around where it's thrown)
+			const sonar = rawParams.spl__BulletSpShockSonarParam;
+			return {
+				Range_Radius: sonar?.WaveParam?.MaxRadius?.Low,
+				Reach_ThrowDistance: throwDistance(sonar?.GeneratorParam?.MoveParam),
+			};
+		}
+		case "SpSkewer": {
+			// Reefslider: rides MoveFrame frames, speeding up to MoveSpeed and braking as fast after
+			// them, so as far as MoveSpeed for MoveFrame on flat ground; then the lethal blast
+			const { MoveSpeed, MoveFrame } = rawParams.WeaponParam ?? {};
 			return {
 				Range_Radius: rawParams.BulletBlastParam?.DistanceDamage?.[0]?.Distance,
+				Range_BlastRadius: outerBlastDistance(rawParams.BulletBlastParam),
+				Reach_TravelDistance:
+					MoveSpeed !== undefined && MoveFrame !== undefined
+						? MoveSpeed * MoveFrame
+						: undefined,
 			};
+		}
 		case "SpPogo": // Triple Splashdown (lethal blast, per splashdown)
 			return {
 				Range_Radius: rawParams.BlastParamNormal?.DistanceDamage?.[0]?.Distance,
 			};
+		case "SpInkStorm": {
+			// Ink Storm: the cloud drifts on in the direction it was thrown from when it starts to rain
+			// until it stops
+			const cloud = rawParams.CloudParam;
+			const rainWaitFrame =
+				cloud?.RainWaitFrame ?? INK_STORM_CLOUD_DEFAULTS.RainWaitFrame;
+			const moveSpeed =
+				cloud?.CloudMoveSpeed ?? INK_STORM_CLOUD_DEFAULTS.CloudMoveSpeed;
+			return {
+				Reach_ThrowDistance: throwDistance(rawParams.MoveParam),
+				Reach_DriftRadius: cloud?.DamageRadius,
+				Reach_DriftDistance:
+					cloud?.RainyFrame?.Low !== undefined
+						? moveSpeed * (cloud.RainyFrame.Low - rainWaitFrame)
+						: undefined,
+			};
+		}
+		case "SpChimney": {
+			// Splattercolor Screen: the wall stands still StartUpFrame, then runs RunningFrame away from
+			// the thrower, speeding up to MoveSpeed over TargetSpeedFrame, and keeps that speed while closing
+			const wall = rawParams.WallParam;
+			const { RunningFrame, TargetSpeedFrame, ClosingFrame } = wall ?? {};
+			const moveSpeed = wall?.MoveSpeed?.Low;
+			return {
+				Reach_ThrowDistance: throwDistance(rawParams.MoveParam),
+				Reach_WallHalfWidth: SPLATTERCOLOR_SCREEN_WALL_HALF_WIDTH,
+				Reach_WallDistance:
+					moveSpeed !== undefined &&
+					RunningFrame !== undefined &&
+					TargetSpeedFrame !== undefined &&
+					ClosingFrame !== undefined
+						? Math.round(
+								(rampedDistance(moveSpeed, TargetSpeedFrame, RunningFrame) +
+									moveSpeed * ClosingFrame) *
+									100,
+							) / 100
+						: undefined,
+			};
+		}
+		case "SpEnergyStand": // Tacticooler (thrown, drinks served around it)
+			return {
+				Reach_ThrowDistance: throwDistance(rawParams.MoveParam),
+				Reach_AreaRadius: rawParams.FridgeParam?.ServeAreaRadius,
+			};
+		case "SpGreatBarrier": // Big Bubbler (put down where the player stands)
+			return {
+				Reach_AreaRadius:
+					rawParams.spl__BulletSpGreatBarrierMoveParam?.BarrierParam?.MaxRadius,
+			};
+		case "SpBlower": {
+			// Ink Vac: the suction reaches LengthMax ahead, widening from RadiusMin to RadiusMax
+			const inhale = rawParams.InhaleParam;
+			return {
+				Reach_ConeLength: inhale?.LengthMax,
+				Reach_ConeStartRadius: inhale?.RadiusMin?.Low,
+				Reach_ConeEndRadius: inhale?.RadiusMax?.Low,
+			};
+		}
+		case "SpMultiMissile": {
+			// Tenta Missiles: for one target one missile on it and the rest on a ring around it, each
+			// bursting where it lands
+			const ring =
+				rawParams.spl__BulletSpMultiMissileMoveParam?.TargetParam
+					?.OneTargetCircleArray?.[1];
+			const blast = outerBlastDistance(rawParams.spl__BulletBlastParam);
+			return {
+				Reach_AreaRadius:
+					ring?.Radius !== undefined && blast !== undefined
+						? ring.Radius + (ring.RandomOffset ?? 0) + blast
+						: undefined,
+			};
+		}
 		default:
 			return {};
 	}
 }
 
-// some specials lack damage values in the params, so they are hardcoded here
+/**
+ * Farthest a thrown special lands on flat ground from a standing player at 0 AP, aimed at the best
+ * pitch. The bullet leaves at `SpawnSpeedZ` along the aim plus `SpawnSpeedY` across it, the whole
+ * velocity scaled down if it falls faster than `SpawnSpeedYWorldMin`, flies straight for
+ * `GoStraightFrame` frames and then loses `FlyPositionAirResist` of its velocity and falls by
+ * `FlyGravity` every frame.
+ */
+function throwDistance(
+	moveParam: any,
+	{
+		pitchCurve = THROWN_SPECIAL_PITCH_CURVE,
+		offset = PLAYER_THROW_OFFSET,
+		extraHeight = 0,
+		goStraightFrame = 0,
+	}: {
+		pitchCurve?: { max: number; horizon: number; min: number };
+		offset?: { up: number; forward: number };
+		extraHeight?: number;
+		/** The class's default, for when the file leaves `GoStraightFrame` out */
+		goStraightFrame?: number;
+	} = {},
+): number | undefined {
+	const speedZ = moveParam?.SpawnSpeedZSpecUp?.Low;
+	if (speedZ === undefined) return undefined;
+
+	const speedY = moveParam.SpawnSpeedY ?? THROW_MOVE_DEFAULTS.SpawnSpeedY;
+	const worldMinY =
+		moveParam.SpawnSpeedYWorldMin ?? THROW_MOVE_DEFAULTS.SpawnSpeedYWorldMin;
+	const gravity = moveParam.FlyGravity ?? THROW_MOVE_DEFAULTS.FlyGravity;
+	const airResist =
+		moveParam.FlyPositionAirResist ?? THROW_MOVE_DEFAULTS.FlyPositionAirResist;
+	const straightFrames = Math.max(
+		1,
+		moveParam.GoStraightFrame ?? goStraightFrame,
+	);
+
+	let farthest = 0;
+	for (let step = 0; step <= 4000; step++) {
+		const ratio = step / 2000 - 1;
+		const angle = (pitchDegrees(ratio, pitchCurve) * Math.PI) / 180;
+		const up = ratio < 0 ? offset.up + (0.6 - offset.up) * -ratio : offset.up;
+		let x = -up * Math.sin(angle) + offset.forward * Math.cos(angle);
+		let y =
+			1.1 +
+			extraHeight +
+			up * Math.cos(angle) +
+			offset.forward * Math.sin(angle);
+		let vx = speedZ * Math.cos(angle) - speedY * Math.sin(angle);
+		let vy = speedZ * Math.sin(angle) + speedY * Math.cos(angle);
+		if (vy < worldMinY) {
+			vx *= worldMinY / vy;
+			vy = worldMinY;
+		}
+
+		for (let frame = 0; frame < 3000; frame++) {
+			if (frame >= straightFrames) {
+				vx *= 1 - airResist;
+				vy = vy * (1 - airResist) - gravity;
+			}
+			if (y + vy <= 0) {
+				farthest = Math.max(farthest, x + (vx * y) / -vy);
+				break;
+			}
+			x += vx;
+			y += vy;
+		}
+	}
+
+	return Math.round(farthest * 100) / 100;
+}
+
+/** How far something gets in `frames` frames speeding up evenly to `speed` over `rampFrames`. */
+function rampedDistance(speed: number, rampFrames: number, frames: number) {
+	let distance = 0;
+	for (let frame = 1; frame <= frames; frame++) {
+		distance += Math.min(1, frame / rampFrames) * speed;
+	}
+
+	return Math.round(distance * 100) / 100;
+}
+
+/**
+ * Farthest Trizooka's shot (`spl__BulletSimpleMoveParam`) lands on flat ground, over the pitches it
+ * can be aimed at. It flies straight, brakes until it falls fast enough, then falls freely, and lands
+ * when its collision with the ground (growing over `ChangeFrameForField`) touches it.
+ */
+function shotDistance(move: any, collision: any): number | undefined {
+	if (move?.SpawnSpeed === undefined || collision === undefined) {
+		return undefined;
+	}
+
+	let farthest = 0;
+	for (
+		let degrees = TRIZOOKA_PITCH_DEGREES.min;
+		degrees <= TRIZOOKA_PITCH_DEGREES.max;
+		degrees += 0.1
+	) {
+		farthest = Math.max(
+			farthest,
+			shotLanding(move, collision, (degrees * Math.PI) / 180),
+		);
+	}
+
+	return Math.round(farthest * 100) / 100;
+}
+
+function shotLanding(move: any, collision: any, angle: number) {
+	let x = TRIZOOKA_SHOT_FORWARD_OFFSET * Math.cos(angle);
+	let y = 1.1 + TRIZOOKA_SHOT_FORWARD_OFFSET * Math.sin(angle);
+	let velocity = {
+		x: move.SpawnSpeed * Math.cos(angle),
+		y: move.SpawnSpeed * Math.sin(angle),
+	};
+	let state: "straight" | "brake" | "free" = "straight";
+	let brakeFrame = 0;
+
+	for (let frame = 0; frame < 3000; frame++) {
+		if (state === "brake") {
+			const braked = brakedVelocity(move, velocity, brakeFrame);
+			velocity = braked.velocity;
+			brakeFrame++;
+			if (braked.isFree) state = "free";
+		} else if (state === "free") {
+			velocity = {
+				x: velocity.x * (1 - move.FreeAirResist),
+				y: velocity.y * (1 - move.FreeAirResist) - move.FreeGravity,
+			};
+		}
+		if (frame === move.GoStraightToBrakeStateFrame - 1) state = "brake";
+
+		const radius =
+			collision.InitRadiusForField +
+			(collision.EndRadiusForField - collision.InitRadiusForField) *
+				Math.min(1, (frame + 1) / collision.ChangeFrameForField);
+		const nextY = y + velocity.y;
+		if (nextY - radius <= 0) {
+			return x + (velocity.x * (y - radius)) / (y - nextY);
+		}
+		x += velocity.x;
+		y = nextY;
+	}
+
+	return x;
+}
+
+/** One frame of braking, blending into falling freely within the frame it gets slow enough to */
+function brakedVelocity(
+	move: any,
+	velocity: { x: number; y: number },
+	brakeFrame: number,
+) {
+	let { x, y } = velocity;
+	if (brakeFrame === 0) {
+		const speed = Math.hypot(x, y);
+		if (speed > move.GoStraightStateEndMaxSpeed) {
+			x *= move.GoStraightStateEndMaxSpeed / speed;
+			y *= move.GoStraightStateEndMaxSpeed / speed;
+		}
+	}
+	const next = {
+		x: x * (1 - move.BrakeAirResist),
+		y: y * (1 - move.BrakeAirResist) - move.BrakeGravity,
+	};
+	const isFree =
+		next.y < move.BrakeToFreeVelocityY &&
+		(next.x ** 2 < move.BrakeToFreeVelocityXZ ** 2 ||
+			move.BrakeToFreeStateFrame <= brakeFrame);
+	if (!isFree) return { velocity: next, isFree };
+
+	const blendY =
+		y >= move.BrakeToFreeVelocityY
+			? Math.min(1, (move.BrakeToFreeVelocityY - y) / (next.y - y))
+			: 0;
+	const blendXZ =
+		Math.abs(x) >= move.BrakeToFreeVelocityXZ &&
+		Math.abs(next.x) !== Math.abs(x)
+			? Math.min(
+					1,
+					(move.BrakeToFreeVelocityXZ - Math.abs(x)) /
+						(Math.abs(next.x) - Math.abs(x)),
+				)
+			: 0;
+	const blend = Math.max(
+		blendY,
+		Math.min(blendXZ, move.BrakeToFreeStateFrame < brakeFrame ? 0 : 1),
+	);
+	const braked = { x: x + (next.x - x) * blend, y: y + (next.y - y) * blend };
+	const falling = {
+		x: braked.x * (1 - move.FreeAirResist),
+		y: braked.y * (1 - move.FreeAirResist) - move.FreeGravity,
+	};
+
+	return {
+		velocity: {
+			x: braked.x + (falling.x - braked.x) * (1 - blend),
+			y: braked.y + (falling.y - braked.y) * (1 - blend),
+		},
+		isFree,
+	};
+}
+
+/** Cubic Bezier from the horizon to the max (ratio 1) or min (ratio -1) pitch, `spl__BulletShotDirParam` */
+function pitchDegrees(
+	ratio: number,
+	curve: { max: number; horizon: number; min: number },
+) {
+	const isUp = ratio > 0;
+	const t = Math.abs(ratio);
+	const u = 1 - t;
+	const end = isUp ? curve.max : curve.min;
+	const first = isUp
+		? curve.horizon + (curve.max - curve.min) * PITCH_CURVE_K.horizon
+		: curve.horizon - (curve.max - curve.min) * PITCH_CURVE_K.horizon;
+	const second = isUp
+		? curve.max - 2 * (curve.max - curve.horizon) * PITCH_CURVE_K.max
+		: curve.min + 2 * (curve.horizon - curve.min) * PITCH_CURVE_K.min;
+
+	return (
+		u ** 3 * curve.horizon +
+		3 * t * u ** 2 * first +
+		3 * t ** 2 * u * second +
+		t ** 3 * end
+	);
+}
+
 function parametersToSpecialWeaponResult(params: any) {
 	const result: any = {};
 
@@ -1052,12 +1531,19 @@ function parametersToSpecialWeaponResult(params: any) {
 		resultUnwrapped.SplashAroundPaintRadius = undefined;
 	}
 
-	// Bubble Patch 7.2.0 change hack
+	// Big Bubbler's shield and weak point share one pool of HP, hits on the shield only take a fraction of it
 	if (resultUnwrapped.MaxFieldHP) {
+		const barrierParam = params.spl__BulletSpGreatBarrierMoveParam.BarrierParam;
+		const damageRatio = barrierParam.DamgeRatio;
+		invariant(
+			typeof damageRatio === "number",
+			"Big Bubbler damage ratio missing",
+		);
+
 		resultUnwrapped.MaxFieldHP = {
-			High: 28800,
-			Low: 24000,
-			Mid: 26400,
+			High: barrierParam.MaxHP.High / damageRatio,
+			Low: barrierParam.MaxHP.Low / damageRatio,
+			Mid: barrierParam.MaxHP.Mid / damageRatio,
 		};
 	}
 
@@ -1077,7 +1563,10 @@ function parametersToSpecialWeaponResult(params: any) {
 		if (!isUltraStamp()) return;
 
 		return [
-			{ Damage: 1000, Distance: 0 },
+			{
+				Damage: params.spl__WeaponSpUltraStampParam.SwingDownDirectDamageValue,
+				Distance: 0,
+			},
 			...params.SwingBigBlastParam.DistanceDamage,
 		];
 	};
@@ -1098,7 +1587,7 @@ function parametersToSpecialWeaponResult(params: any) {
 
 		return [
 			{
-				Damage: 500,
+				Damage: params.CannonParam.DirectDamage,
 				Distance: 1,
 			},
 			...params.CannonParam.BlastParam.DistanceDamage,
@@ -1108,41 +1597,43 @@ function parametersToSpecialWeaponResult(params: any) {
 	const KrakenDirectDamage = () => {
 		if (!isKraken()) return;
 
-		return 1200;
+		return params.BodyParam.DamageDashValue;
 	};
 
 	const InkjetDirectDamage = () => {
 		if (!isInkjet()) return;
 
-		return 1200;
+		return params.MoveParam.DamageToPlayer;
 	};
 
 	const ScreenDirectDamage = () => {
 		if (!isScreen()) return;
 
-		return 400;
+		return params.WallParam.DamageValue;
 	};
 
 	const BooyahBombTickDamage = () => {
 		if (!isBooyahBomb()) return;
 
-		return 33;
+		return params.BlastParam.DamageValue;
 	};
 
 	const InkStormTickDamage = () => {
 		if (!isInkStorm()) return;
 
-		return 4;
+		return params.CloudParam.DamageValue;
 	};
 
 	const InkstrikeTickDamage = () => {
 		if (!isInkstrike()) return;
 
-		return 75;
+		return params.BlastParam.DamageValueStart;
 	};
 
 	return {
-		ArmorHP: params.WeaponSpChariotParam?.ArmorHP,
+		ArmorHP:
+			params.WeaponSpChariotParam?.ArmorHP ?? params.WeaponParam?.ArmorHP,
+		GeneratorHP: params.spl__BulletSpShockSonarParam?.GeneratorParam?.MaxHP,
 		overwrites: resultUnwrapped,
 		DistanceDamage:
 			params.BlastParam?.DistanceDamage ??
@@ -1170,7 +1661,7 @@ function parametersToSpecialWeaponResult(params: any) {
 		BulletDamageMax: params.ShooterDamageParam?.ValueMax,
 		CannonDamage: Cannon(),
 		BumpDamage: isCrabTank()
-			? 400
+			? params.BodyParam.Damage
 			: isReefslider()
 				? params.BulletParam.DamageValue
 				: undefined,
@@ -1358,12 +1849,13 @@ function specialWeaponShouldBeSkipped(specialWeapon: SpecialWeapon) {
 function loadWeaponParamsObject(
 	weapon: MainWeapon | SubWeapon | SpecialWeapon,
 ) {
-	return JSON.parse(
-		fs.readFileSync(
-			path.join(weaponParamsDir(), weaponRowIdToFileName(weapon.__RowId)),
-			"utf8",
-		),
-	).GameParameters;
+	const fileName = weaponRowIdToFileName(weapon.__RowId);
+
+	return withParamDefaults(
+		JSON.parse(fs.readFileSync(path.join(weaponParamsDir(), fileName), "utf8"))
+			.GameParameters,
+		fileName,
+	) as any;
 }
 
 function translationsToArray({

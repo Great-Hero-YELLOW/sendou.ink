@@ -30,6 +30,7 @@ import {
 } from "~/utils/dates";
 import { invariant } from "~/utils/invariant";
 import {
+	avoidsScreen,
 	commonUserSelect,
 	concatUserSubmittedImagePrefix,
 	groupMemberOfSeasonSql,
@@ -48,7 +49,6 @@ import {
 	MATCHES_PER_SEASONS_PAGE,
 	type SeasonResultSource,
 } from "../user-page/user-page-constants";
-import { compareMatchToReportedScores } from "./core/match.server";
 import * as RejoinVote from "./core/RejoinVote";
 import * as SendouQMatch from "./core/SendouQMatch";
 import * as SkillDifference from "./core/SkillDifference";
@@ -348,7 +348,7 @@ function groupWithTeamAndMembers(
 							"User.inGameName",
 							"User.vc",
 							"User.languages",
-							"User.noScreen",
+							avoidsScreen().as("noScreen"),
 							matchProfileWeapons(arrayEb).as("weapons"),
 							"User.mapModePreferences",
 							"GroupMatchContinueVote.isContinuing",
@@ -1041,7 +1041,7 @@ export function insert({
 			.innerJoin("User", "User.id", "GroupMember.userId")
 			.select("User.id")
 			.where("GroupMember.groupId", "in", [alphaGroupId, bravoGroupId])
-			.where("User.noScreen", "=", 1)
+			.where(avoidsScreen(), "=", 1)
 			.executeTakeFirst();
 
 		const chatRoom = await ChatRepository.insertRoom(
@@ -1196,109 +1196,53 @@ export async function lockMatchWithoutSkillChange(
 			ordinal: -1,
 			userId: null,
 			matchesCount: 0,
+			createdAt: databaseTimestampNow(),
 		})
 		.execute();
 	await ChatRepository.updateRoomsInactive([match.chatRoomId], true, trx);
 	await ReportedWeaponRepository.deleteByMatchId(match.id, trx);
 }
 
-export type CancelMatchResult =
-	| { status: "CANCEL_REPORTED"; shouldRefreshCaches: false }
-	| { status: "CANCEL_CONFIRMED"; shouldRefreshCaches: true }
-	| { status: "CANT_CANCEL"; shouldRefreshCaches: false }
-	| { status: "DUPLICATE"; shouldRefreshCaches: false };
+export type CancelMatchResult = { status: "CANCEL_CONFIRMED" | "CANT_CANCEL" };
 
-export async function cancelMatch({
-	matchId,
-	isAdminReport,
-}: {
-	matchId: number;
-	isAdminReport?: boolean;
-}): Promise<CancelMatchResult> {
+/** Staff cancel: locks the match with every map unplayed, overriding a pending cancel request. */
+export async function staffCancelMatch(
+	matchId: number,
+): Promise<CancelMatchResult> {
 	const reportedByUserId = actorId();
 	const match = await findById(matchId);
 	invariant(match, "Match not found");
 
 	if (match.isLocked) {
-		return { status: "CANT_CANCEL", shouldRefreshCaches: false };
-	}
-
-	if (isAdminReport) {
-		await db.transaction().execute(async (trx) => {
-			await trx
-				.updateTable("GroupMatchMap")
-				.set({
-					winnerGroupId: null,
-					reportedAt: databaseTimestampNow(),
-					reportedByUserId,
-				})
-				.where("matchId", "=", matchId)
-				.execute();
-			await SQGroupRepository.setAsInactive(match.groupAlpha.id, trx);
-			await SQGroupRepository.setAsInactive(match.groupBravo.id, trx);
-			await lockMatchWithoutSkillChange(match, trx);
-			await trx
-				.updateTable("GroupMatch")
-				.set({ cancelRequestedByUserId: null })
-				.where("id", "=", matchId)
-				.execute();
-			// a pending cancel request's report is one-sided, staff canceling overrides it
-			await trx
-				.deleteFrom("GroupMatchCancelReport")
-				.where("groupMatchId", "=", matchId)
-				.execute();
-		});
-		return { status: "CANCEL_CONFIRMED", shouldRefreshCaches: true };
-	}
-
-	const members = buildMembers(match);
-	const reporterGroupId = members.find(
-		(m) => m.id === reportedByUserId,
-	)?.groupId;
-	invariant(reporterGroupId, "Reporter is not a member of any group");
-
-	const previousReporterGroupId = lastReporterGroupId(match, members);
-
-	const compared = compareMatchToReportedScores({
-		match,
-		winners: [],
-		newReporterGroupId: reporterGroupId,
-		previousReporterGroupId,
-	});
-
-	if (compared === "DUPLICATE") {
-		return { status: "DUPLICATE", shouldRefreshCaches: false };
-	}
-
-	if (compared === "DIFFERENT") {
-		await SQGroupRepository.setAsInactive(reporterGroupId);
-		return { status: "CANT_CANCEL", shouldRefreshCaches: false };
-	}
-
-	if (compared === "FIRST_REPORT" || compared === "FIX_PREVIOUS") {
-		await db.transaction().execute(async (trx) => {
-			await trx
-				.updateTable("GroupMatchMap")
-				.set({
-					winnerGroupId: null,
-					reportedAt: databaseTimestampNow(),
-					reportedByUserId,
-				})
-				.where("matchId", "=", matchId)
-				.execute();
-			await SQGroupRepository.setAsInactive(reporterGroupId, trx);
-			if (compared === "FIX_PREVIOUS") {
-				await ReportedWeaponRepository.replaceByMatchId(matchId, [], trx);
-			}
-		});
-		return { status: "CANCEL_REPORTED", shouldRefreshCaches: false };
+		return { status: "CANT_CANCEL" };
 	}
 
 	await db.transaction().execute(async (trx) => {
-		await SQGroupRepository.setAsInactive(reporterGroupId, trx);
+		await trx
+			.updateTable("GroupMatchMap")
+			.set({
+				winnerGroupId: null,
+				reportedAt: databaseTimestampNow(),
+				reportedByUserId,
+			})
+			.where("matchId", "=", matchId)
+			.execute();
+		await SQGroupRepository.setAsInactive(match.groupAlpha.id, trx);
+		await SQGroupRepository.setAsInactive(match.groupBravo.id, trx);
 		await lockMatchWithoutSkillChange(match, trx);
+		await trx
+			.updateTable("GroupMatch")
+			.set({ cancelRequestedByUserId: null })
+			.where("id", "=", matchId)
+			.execute();
+		// a pending cancel request's report is one-sided, staff canceling overrides it
+		await trx
+			.deleteFrom("GroupMatchCancelReport")
+			.where("groupMatchId", "=", matchId)
+			.execute();
 	});
-	return { status: "CANCEL_CONFIRMED", shouldRefreshCaches: true };
+
+	return { status: "CANCEL_CONFIRMED" };
 }
 
 export type RequestCancelResult =
@@ -1527,7 +1471,21 @@ export async function reportMapWinner({
 		isDecisive: scoreAlreadyDecisive,
 	} = SendouQMatch.score(match);
 
+	const actualReportedCount = match.mapList.filter(
+		(m) => m.winnerGroupId !== null,
+	).length;
+
 	if (scoreAlreadyDecisive) {
+		// one behind = the other team reported the deciding map at the same time
+		const isReportFromBeforeDecidingMap =
+			reportedCount === actualReportedCount - 1;
+		if (
+			reportedCount !== actualReportedCount &&
+			!isReportFromBeforeDecidingMap
+		) {
+			return { status: "STALE" };
+		}
+
 		return handleMatchConfirmation({
 			match,
 			winnerId,
@@ -1539,9 +1497,6 @@ export async function reportMapWinner({
 		});
 	}
 
-	const actualReportedCount = match.mapList.filter(
-		(m) => m.winnerGroupId !== null,
-	).length;
 	if (actualReportedCount !== reportedCount) {
 		return { status: "STALE" };
 	}
@@ -2171,16 +2126,4 @@ function buildMembers(
 			groupId: match.groupBravo.id,
 		})),
 	];
-}
-
-function lastReporterGroupId(
-	match: NonNullable<Awaited<ReturnType<typeof findById>>>,
-	members: ReturnType<typeof buildMembers>,
-) {
-	const lastReportedMap = match.mapList
-		.toReversed()
-		.find((m) => m.reportedByUserId !== null);
-	if (!lastReportedMap?.reportedByUserId) return undefined;
-	return members.find((m) => m.id === lastReportedMap.reportedByUserId)
-		?.groupId;
 }

@@ -8,13 +8,15 @@ import { LinkButton, SendouButton } from "~/components/elements/Button";
 import { SendouSection } from "~/components/elements/Section";
 import { FormWithConfirm } from "~/components/FormWithConfirm";
 import { Image } from "~/components/Image";
-import { LocaleTime } from "~/components/LocaleTime";
 import { Main } from "~/components/Main";
 import { MapPoolStages } from "~/components/MapPoolStages";
 import { Placement } from "~/components/Placement";
 import { Table } from "~/components/Table";
 import { UserLink } from "~/components/UserLink";
+import { VenueLocaleTime } from "~/components/VenueLocaleTime";
+import { BadgeDisplay } from "~/features/badges/components/BadgeDisplay";
 import { calendarEditPage } from "~/features/calendar/calendar-urls";
+import { VenueInfo } from "~/features/calendar/components/VenueInfo";
 import { MapPool } from "~/features/map-list-generator/core/map-pool";
 import { mapsPageWithMapPool } from "~/features/map-list-generator/map-list-generator-urls";
 import { useHasPermission } from "~/modules/permissions/hooks";
@@ -54,7 +56,7 @@ export const meta: MetaFunction = (args) => {
 };
 
 export const handle: SendouRouteHandle = {
-	i18n: ["calendar", "game-misc"],
+	i18n: ["badges", "calendar", "game-misc"],
 	breadcrumb: ({ match }) => {
 		const data = match.loaderData as SerializeFrom<typeof loader> | undefined;
 
@@ -97,8 +99,9 @@ export default function CalendarEventPage() {
 									number: i + 1,
 								})}
 							</span>
-							<LocaleTime
+							<VenueLocaleTime
 								date={startTime}
+								venueTimezone={data.event.venue?.timezone}
 								options={{
 									hour: "numeric",
 									minute: "numeric",
@@ -116,6 +119,7 @@ export default function CalendarEventPage() {
 						<h2>{data.event.name}</h2>
 						<Tags tags={data.event.tags} />
 					</div>
+					{data.event.venue ? <VenueInfo venue={data.event.venue} /> : null}
 					<div className="stack horizontal sm flex-wrap">
 						{data.event.discordUrl ? (
 							<LinkButton
@@ -155,6 +159,7 @@ export default function CalendarEventPage() {
 				</div>
 			</section>
 			<Results />
+			<BadgePrizes />
 			<MapPoolInfo />
 			<div className="stack md">
 				<Description />
@@ -217,7 +222,11 @@ function Results() {
 								<td className="pl-4">
 									<Placement placement={result.placement} />
 								</td>
-								<td>{result.teamName}</td>
+								<td>
+									<div className={styles.resultsTeamName}>
+										{result.teamName}
+									</div>
+								</td>
 								<td>
 									<ul className={styles.resultsPlayers}>
 										{result.players.map((player) => {
@@ -236,6 +245,23 @@ function Results() {
 						))}
 					</tbody>
 				</Table>
+			</div>
+		</SendouSection>
+	);
+}
+
+function BadgePrizes() {
+	const { t } = useTranslation(["calendar"]);
+	const data = useLoaderData<typeof loader>();
+
+	if (!data.event.badgePrizes || data.event.badgePrizes.length === 0) {
+		return null;
+	}
+
+	return (
+		<SendouSection title={t("calendar:badgePrizes")}>
+			<div className={styles.badgePrizesSection}>
+				<BadgeDisplay badges={data.event.badgePrizes} compact />
 			</div>
 		</SendouSection>
 	);
@@ -279,7 +305,7 @@ function Description() {
 						user={{ id: data.event.authorId, avatar: data.event.avatar }}
 						size="xs"
 					/>
-					{data.event.username}
+					<span className="truncate">{data.event.username}</span>
 				</div>
 				{data.event.description ? (
 					<div className="whitespace-pre-wrap">{data.event.description}</div>

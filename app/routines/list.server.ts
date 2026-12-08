@@ -18,19 +18,21 @@ import { IndexFeedEventsRoutine } from "./indexFeedEvents";
 import { LobbiesRoutine } from "./lobbies";
 import { NotifyCheckInStartRoutine } from "./notifyCheckInStart";
 import { NotifyLeagueMatchStartingSoonRoutine } from "./notifyLeagueMatchStartingSoon";
+import { NotifyNoScreenReenableRoutine } from "./notifyNoScreenReenable";
 import { NotifyPlusServerVotingRoutine } from "./notifyPlusServerVoting";
 import { NotifyScheduleTeamReminderRoutine } from "./notifyScheduleTeamReminder";
 import { NotifyScrimStartingSoonRoutine } from "./notifyScrimStartingSoon";
 import { NotifySeasonEndRoutine } from "./notifySeasonEnd";
 import { NotifySeasonStartRoutine } from "./notifySeasonStart";
 import { OptimizeDatabaseRoutine } from "./optimizeDatabase";
+import { RefreshTournamentVodsRoutine } from "./refreshTournamentVods";
 import { ResolveStaleSQMatchesRoutine } from "./resolveStaleSQMatches";
 import { SetOldGroupsAsInactiveRoutine } from "./setOldGroupsAsInactive";
+import { SyncDiscordLinkedRolesRoutine } from "./syncDiscordLinkedRoles";
 import { SyncLiveStreamsRoutine } from "./syncLiveStreams";
 import { SyncSplatoonRotationsRoutine } from "./syncSplatoonRotations";
 import { SyncTournamentVodsRoutine } from "./syncTournamentVods";
 import { UpdatePatreonDataRoutine } from "./updatePatreonData";
-import { VacuumDatabaseRoutine } from "./vacuumDatabase";
 
 /** hourly at XX:00 */
 export const everyHourAt00 = [
@@ -39,8 +41,10 @@ export const everyHourAt00 = [
 	NotifyCheckInStartRoutine,
 	NotifyScrimStartingSoonRoutine,
 	NotifyLeagueMatchStartingSoonRoutine,
+	NotifyNoScreenReenableRoutine,
 	SyncSplatoonRotationsRoutine,
 	SyncTournamentVodsRoutine,
+	RefreshTournamentVodsRoutine,
 ];
 
 /** hourly at XX:30 */
@@ -69,9 +73,8 @@ export const daily = [
 	DeleteOrphanArtTagsRoutine,
 	ComputeLutiDivsRoutine,
 	OptimizeDatabaseRoutine,
+	SyncDiscordLinkedRolesRoutine,
 ];
-
-export const weekly = [VacuumDatabaseRoutine];
 
 export const everyTwoMinutes = [
 	SyncLiveStreamsRoutine,

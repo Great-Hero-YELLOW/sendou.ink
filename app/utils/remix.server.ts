@@ -72,6 +72,34 @@ export function paginate({
 	return { currentPage: page, pagesCount };
 }
 
+/** `paginate` for a list the loader already holds whole: also returns the current page's slice of `items`. */
+export function paginateItems<T>({
+	url,
+	page,
+	pageSize,
+	items,
+}: {
+	url: URL;
+	page: number;
+	pageSize: number;
+	items: T[];
+}): { items: T[]; currentPage: number; pagesCount: number } {
+	const pagination = paginate({
+		url,
+		page,
+		pageSize,
+		totalCount: items.length,
+	});
+
+	return {
+		items: items.slice(
+			(pagination.currentPage - 1) * pageSize,
+			pagination.currentPage * pageSize,
+		),
+		...pagination,
+	};
+}
+
 /** Parse params with the given schema. Throws HTTP 404 response if fails. */
 export function parseParams<T extends AnySyncSchema>({
 	params,
@@ -233,4 +261,13 @@ export type SendouRouteHandle = {
 	 * width) so a descendant like the bracket can grow wider than the page.
 	 */
 	mainBreakout?: boolean;
+
+	/**
+	 * Renders the page alone on a transparent body: no layout, ads, chat or other providers.
+	 * For pages embedded elsewhere, e.g. broadcast overlays in OBS.
+	 */
+	bare?: boolean;
+
+	/** The header offers the scanner's capture on this route even if this browser never captured before. */
+	showScanner?: boolean;
 };

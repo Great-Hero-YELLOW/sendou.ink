@@ -41,6 +41,8 @@ interface ImageProps {
 	testId?: string;
 	onClick?: () => void;
 	loading?: "lazy" | "eager";
+	/** Loads the image in CORS mode, so a canvas can reuse the loaded image and still read its pixels. */
+	crossOrigin?: "anonymous";
 }
 
 export function Image({
@@ -57,6 +59,7 @@ export function Image({
 	containerStyle,
 	onClick,
 	loading = "lazy",
+	crossOrigin,
 }: ImageProps) {
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: Biome v2 migration
@@ -75,6 +78,7 @@ export function Image({
 				style={style}
 				draggable="false"
 				loading={loading}
+				crossOrigin={crossOrigin}
 				data-testid={testId}
 			/>
 		</div>
@@ -153,16 +157,20 @@ export function ModeImage({ mode, testId, title, ...rest }: ModeImageProps) {
 
 type StageImageProps = {
 	stageId: StageId;
+	/** Empty for an image decorating the stage's written name. */
+	alt?: string;
 } & Omit<ImageProps, "path" | "alt" | "title">;
 
-export function StageImage({ stageId, testId, ...rest }: StageImageProps) {
+export function StageImage({ stageId, alt, testId, ...rest }: StageImageProps) {
 	const { t } = useTranslation(["game-misc"]);
+
+	const name = alt ?? t(`game-misc:STAGE_${stageId}`);
 
 	return (
 		<Image
 			{...rest}
-			alt={t(`game-misc:STAGE_${stageId}`)}
-			title={t(`game-misc:STAGE_${stageId}`)}
+			alt={name}
+			title={name || undefined}
 			testId={testId}
 			path={stageImageUrl(stageId)}
 			height={rest.height ?? (rest.width ? rest.width * 0.5625 : undefined)}

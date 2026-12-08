@@ -1,6 +1,8 @@
+import { Trash } from "lucide-react";
 import * as React from "react";
 import type { MetaFunction } from "react-router";
 import { Form, useLoaderData } from "react-router";
+import type * as v from "valibot";
 import { Catcher } from "~/components/Catcher";
 import { SendouButton } from "~/components/elements/Button";
 import {
@@ -10,8 +12,11 @@ import {
 	SendouTabs,
 } from "~/components/elements/Tabs";
 import { UserSearch } from "~/components/elements/UserSearch";
+import { FormWithConfirm } from "~/components/FormWithConfirm";
+import { LocaleTime } from "~/components/LocaleTime";
 import { Main } from "~/components/Main";
 import { UserLink } from "~/components/UserLink";
+import { CustomImageTile } from "~/features/chat/components/CustomImageTile";
 import { SendouForm } from "~/form/SendouForm";
 import { useHasRole } from "~/modules/permissions/hooks";
 import { useSearchParam } from "~/modules/search-params/hooks";
@@ -20,21 +25,26 @@ import { impersonateUrl, STOP_IMPERSONATING_URL } from "~/utils/urls";
 import { action } from "../actions/admin.server";
 import {
 	banUserSchema,
+	chatCustomImageSearchSchema,
+	claimPlaceholderSchema,
 	forcePatronSchema,
 	friendCodeSearchSchema,
 	giveApiAccessSchema,
 	giveArtistSchema,
+	givePublicMapNoteAdderSchema,
 	giveTournamentOrganizerSchema,
 	giveVideoAdderSchema,
 	linkPlayerSchema,
 	migrateUserSchema,
 	refreshPlusTiersSchema,
+	turnOffNoScreenSchema,
 	unbanUserSchema,
 	updateFriendCodeSchema,
 } from "../admin-schemas";
 import { adminSearchParams } from "../admin-search-params";
 import { DANGEROUS_CAN_ACCESS_DEV_CONTROLS } from "../core/dev-controls";
 import { loader } from "../loaders/admin.server";
+import styles from "./admin.module.css";
 
 export { action, loader };
 
@@ -63,12 +73,16 @@ export default function AdminPage() {
 				<SendouTabList>
 					<SendouTab id="actions">Actions</SendouTab>
 					<SendouTab id="friend-code-look-up">Friend code look-up</SendouTab>
+					<SendouTab id="chat-custom-images">Stickers & emotes</SendouTab>
 				</SendouTabList>
 				<SendouTabPanel id="actions">
 					<AdminActions />
 				</SendouTabPanel>
 				<SendouTabPanel id="friend-code-look-up">
 					<FriendCodeLookUp />
+				</SendouTabPanel>
+				<SendouTabPanel id="chat-custom-images">
+					<ChatCustomImageLookUp />
 				</SendouTabPanel>
 			</SendouTabs>
 		</Main>
@@ -103,6 +117,122 @@ function FriendCodeLookUp() {
 	);
 }
 
+const CUSTOM_IMAGE_DATE_OPTIONS: Intl.DateTimeFormatOptions = {
+	dateStyle: "medium",
+	timeStyle: "short",
+};
+
+function ChatCustomImageLookUp() {
+	const { chatCustomImage } = useLoaderData<typeof loader>();
+	const [customImageId, setCustomImageId] = useSearchParam(
+		adminSearchParams,
+		"chatCustomImage",
+	);
+
+	return (
+		<div className="stack lg">
+			<SendouForm
+				schema={chatCustomImageSearchSchema}
+				title="Custom chat sticker or emote"
+				defaultValues={customImageId ? { customImageId } : undefined}
+				submitButtonText="Look up"
+				onApply={({ customImageId: newId }) => setCustomImageId(newId)}
+			>
+				{({ FormField }) => <FormField name="customImageId" />}
+			</SendouForm>
+			<p className="text-sm text-lighter">
+				Copy a sticker or emote ID by clicking it in chat.
+			</p>
+			{customImageId === null ? null : chatCustomImage ? (
+				<ChatCustomImageDetails image={chatCustomImage} />
+			) : (
+				<p>No sticker or emote with id {customImageId}</p>
+			)}
+		</div>
+	);
+}
+
+function ChatCustomImageDetails({
+	image,
+}: {
+	image: NonNullable<Awaited<ReturnType<typeof loader>>["chatCustomImage"]>;
+}) {
+	const isRemoved = image.moderatorRemovedAt !== null;
+	const kindName = image.kind === "EMOTE" ? "emote" : "sticker";
+
+	return (
+		<div className="stack md items-start" data-testid="admin-chat-custom-image">
+			{isRemoved ? null : (
+				<div className={styles.customImageTile}>
+					<CustomImageTile
+						kind={image.kind}
+						name={image.name}
+						fileName={image.fileName}
+					>
+						<FormWithConfirm
+							dialogHeading={`Remove ${kindName} "${image.name}"?`}
+							description="Its file is deleted and old messages show a placeholder instead. This can't be undone."
+							submitButtonText="Remove"
+							fields={[
+								["_action", "REMOVE_CHAT_CUSTOM_IMAGE"],
+								["customImageId", image.id],
+							]}
+						>
+							<SendouButton
+								icon={<Trash />}
+								variant="minimal-destructive"
+								size="small"
+							>
+								Remove
+							</SendouButton>
+						</FormWithConfirm>
+					</CustomImageTile>
+				</div>
+			)}
+			<dl className={styles.customImageFacts}>
+				<dt>Id</dt>
+				<dd>{image.id}</dd>
+				<dt>Kind</dt>
+				<dd>{image.kind === "EMOTE" ? "Emote" : "Sticker"}</dd>
+				<dt>Name</dt>
+				<dd>{image.name}</dd>
+				<dt>Owner</dt>
+				<dd>
+					<UserLink user={image.owner} size="xxs" />
+				</dd>
+				<dt>Uploaded</dt>
+				<dd>
+					<LocaleTime
+						date={image.createdAt}
+						options={CUSTOM_IMAGE_DATE_OPTIONS}
+					/>
+				</dd>
+				{isRemoved ? (
+					<>
+						<dt>Removed by a moderator</dt>
+						<dd>
+							<LocaleTime
+								date={image.moderatorRemovedAt!}
+								options={CUSTOM_IMAGE_DATE_OPTIONS}
+							/>
+						</dd>
+					</>
+				) : image.deletedAt !== null ? (
+					<>
+						<dt>Deleted by owner</dt>
+						<dd>
+							<LocaleTime
+								date={image.deletedAt}
+								options={CUSTOM_IMAGE_DATE_OPTIONS}
+							/>
+						</dd>
+					</>
+				) : null}
+			</dl>
+		</div>
+	);
+}
+
 function AdminActions() {
 	const isStaff = useHasRole("STAFF");
 	const isAdmin = useHasRole("ADMIN");
@@ -115,10 +245,13 @@ function AdminActions() {
 			{isStaff ? <LinkPlayer /> : null}
 			{isStaff ? <GiveArtist /> : null}
 			{isStaff ? <GiveVideoAdder /> : null}
+			{isStaff ? <GivePublicMapNoteAdder /> : null}
 			{isAdmin ? <GiveTournamentOrganizer /> : null}
 			{isAdmin ? <GiveApiAccess /> : null}
 			{isStaff ? <UpdateFriendCode /> : null}
+			{isStaff ? <TurnOffNoScreen /> : null}
 			{isStaff ? <MigrateUser /> : null}
+			{isStaff ? <ClaimPlaceholder /> : null}
 			{isAdmin ? <ForcePatron /> : null}
 			{isStaff ? <BanUser /> : null}
 			{isStaff ? <UnbanUser /> : null}
@@ -174,6 +307,48 @@ function MigrateUser() {
 	);
 }
 
+function ClaimPlaceholder() {
+	const [claim, setClaim] = React.useState<v.InferOutput<
+		typeof claimPlaceholderSchema
+	> | null>(null);
+
+	return (
+		<>
+			<SendouForm
+				schema={claimPlaceholderSchema}
+				title="Claim placeholder"
+				submitButtonText="Claim"
+				onApply={setClaim}
+			>
+				{({ FormField }) => (
+					<>
+						<FormField name="placeholderUserId" />
+						<FormField name="user" />
+					</>
+				)}
+			</SendouForm>
+			<FormWithConfirm
+				isOpen={claim !== null}
+				onOpenChange={(isOpen) => {
+					if (!isOpen) setClaim(null);
+				}}
+				dialogHeading={`Claim placeholder player ${claim?.placeholderUserId}?`}
+				description="Its tournament results, skill and stats move to the chosen user and the placeholder is deleted. This can't be undone."
+				submitButtonText="Claim"
+				fields={
+					claim
+						? [
+								["_action", "CLAIM_PLACEHOLDER"],
+								["placeholderUserId", claim.placeholderUserId],
+								["user", claim.user],
+							]
+						: []
+				}
+			/>
+		</>
+	);
+}
+
 function LinkPlayer() {
 	return (
 		<SendouForm
@@ -215,6 +390,18 @@ function GiveVideoAdder() {
 	);
 }
 
+function GivePublicMapNoteAdder() {
+	return (
+		<SendouForm
+			schema={givePublicMapNoteAdderSchema}
+			title="Give public map note adder"
+			submitButtonText="Add as public map note adder"
+		>
+			{({ FormField }) => <FormField name="user" />}
+		</SendouForm>
+	);
+}
+
 function GiveTournamentOrganizer() {
 	return (
 		<SendouForm
@@ -233,6 +420,18 @@ function GiveApiAccess() {
 			schema={giveApiAccessSchema}
 			title="Give API access"
 			submitButtonText="Grant API access"
+		>
+			{({ FormField }) => <FormField name="user" />}
+		</SendouForm>
+	);
+}
+
+function TurnOffNoScreen() {
+	return (
+		<SendouForm
+			schema={turnOffNoScreenSchema}
+			title="Turn off avoiding Splattercolor Screen"
+			submitButtonText="Turn off"
 		>
 			{({ FormField }) => <FormField name="user" />}
 		</SendouForm>

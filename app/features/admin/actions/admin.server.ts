@@ -1,12 +1,23 @@
+import * as R from "remeda";
 import * as AdminRepository from "~/features/admin/AdminRepository.server";
 import { refreshApiTokensCache } from "~/features/api-public/api-public-utils.server";
 import { requireUser } from "~/features/auth/core/user.server";
-import { refreshBannedCache } from "~/features/ban/core/banned.server";
+import * as Bans from "~/features/ban/core/Bans.server";
+import * as ChatCustomImageRepository from "~/features/chat/ChatCustomImageRepository.server";
+import * as LinkedRoles from "~/features/discord/core/LinkedRoles.server";
+import { deleteFromS3 } from "~/features/img-upload/s3.server";
+import { clearCachedTeamLeaderboards } from "~/features/leaderboards/core/leaderboards.server";
+import * as MatchProfileRepository from "~/features/match-profile/MatchProfileRepository.server";
+import { refreshUserSkills } from "~/features/mmr/tiered.server";
+import { refreshSendouQInstance } from "~/features/sendouq/core/SendouQ.server";
+import { clearAllTournamentDataCache } from "~/features/tournament-bracket/core/Tournament.server";
+import { clearXPLeaderboardCaches } from "~/features/user-page/core/widgets/utils.server";
 import * as UserRepository from "~/features/user-page/UserRepository.server";
 import { defineAction } from "~/form/define-action.server";
 import { requireRole } from "~/modules/permissions/guards.server";
 import {
 	errorToast,
+	errorToastIfFalsy,
 	notFoundIfNullish,
 	successToast,
 } from "~/utils/remix.server";
@@ -40,7 +51,7 @@ export const action = defineAction(
 						errorToast(`Migration failed. Reason: ${errorMessage}`);
 					}
 
-					await refreshBannedCache();
+					await Bans.refresh();
 
 					message = "Account migrated";
 					break;
@@ -54,11 +65,51 @@ export const action = defineAction(
 					throw err;
 				}
 			}
+			case "CLAIM_PLACEHOLDER": {
+				requireRole("STAFF");
+
+				try {
+					const result = await AdminRepository.claimPlaceholder({
+						placeholderUserId: body.placeholderUserId,
+						userId: body.user,
+					});
+
+					if (result.error !== null) {
+						errorToast(`Claiming failed. Reason: ${result.error}`);
+					}
+
+					for (const season of result.skillSeasons) {
+						await refreshUserSkills(season);
+						clearCachedTeamLeaderboards(season);
+					}
+				} catch (err) {
+					if (errorIsSqliteForeignKeyConstraintFailure(err)) {
+						errorToast("Placeholder has data preventing the claim");
+					}
+
+					throw err;
+				}
+
+				clearAllTournamentDataCache();
+
+				message = "Placeholder claimed";
+				break;
+			}
 			case "REFRESH": {
 				requireRole("ADMIN");
 
+				const membersBefore = await UserRepository.findAllPlusServerMembers();
+
 				await AdminRepository.replacePlusTiers(
 					await plusTiersFromVotingAndLeaderboard(),
+				);
+
+				const membersAfter = await UserRepository.findAllPlusServerMembers();
+
+				void LinkedRoles.syncUsers(
+					R.unique(
+						[...membersBefore, ...membersAfter].map((member) => member.userId),
+					),
 				);
 
 				message = "Plus tiers refreshed";
@@ -93,6 +144,14 @@ export const action = defineAction(
 				message = "VoD adder permissions given";
 				break;
 			}
+			case "PUBLIC_MAP_NOTE_ADDER": {
+				requireRole("STAFF");
+
+				await AdminRepository.makePublicMapNoteAdderByUserId(body.user);
+
+				message = "Public map note permissions given";
+				break;
+			}
 			case "TOURNAMENT_ORGANIZER": {
 				requireRole("ADMIN");
 
@@ -108,6 +167,7 @@ export const action = defineAction(
 					userId: body.user,
 					playerId: body.playerId,
 				});
+				clearXPLeaderboardCaches();
 
 				message = "Linked user and player";
 				break;
@@ -127,8 +187,10 @@ export const action = defineAction(
 					bannedByUserId: user.id,
 				});
 
-				await refreshBannedCache();
+				await Bans.refresh();
 				await refreshApiTokensCache();
+
+				void LinkedRoles.syncUsers([body.user]);
 
 				sendUserBannedWebhook({
 					bannedUser,
@@ -152,7 +214,9 @@ export const action = defineAction(
 					unbannedByUserId: user.id,
 				});
 
-				await refreshBannedCache();
+				await Bans.refresh();
+
+				void LinkedRoles.syncUsers([body.user]);
 
 				sendUserUnbannedWebhook({
 					unbannedUser,
@@ -174,12 +238,39 @@ export const action = defineAction(
 				message = "Friend code updated";
 				break;
 			}
+			case "TURN_OFF_NO_SCREEN": {
+				requireRole("STAFF");
+
+				const wasOn = await MatchProfileRepository.disableNoScreenByUserId(
+					body.user,
+				);
+				errorToastIfFalsy(
+					wasOn,
+					"The user is not avoiding Splattercolor Screen",
+				);
+
+				await refreshSendouQInstance();
+
+				message = "Avoiding Splattercolor Screen turned off";
+				break;
+			}
 			case "API_ACCESS": {
 				requireRole("ADMIN");
 
 				await AdminRepository.makeApiAccesserByUserId(body.user);
 
 				message = "API access granted";
+				break;
+			}
+			case "REMOVE_CHAT_CUSTOM_IMAGE": {
+				requireRole("STAFF");
+
+				const fileName = notFoundIfNullish(
+					await ChatCustomImageRepository.removeByModerator(body.customImageId),
+				);
+				await deleteFromS3([fileName]);
+
+				message = "Removed";
 				break;
 			}
 			default: {

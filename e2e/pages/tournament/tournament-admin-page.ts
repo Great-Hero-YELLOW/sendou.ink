@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 import { addSubForUserFormSchema } from "~/features/tournament-lfg/tournament-lfg-schemas";
 import { tournamentAdminPage } from "~/utils/urls";
 import {
+	dragAndDrop,
 	modalClickConfirmButton,
 	navigate,
 	submit,
@@ -10,6 +11,7 @@ import {
 import { createFormHelpers } from "../../helpers/playwright-form";
 import { CalendarNewEventPage } from "../calendar/calendar-new-event-page";
 import { TournamentAdminStaffPage } from "./tournament-admin-staff-page";
+import { TournamentAdminStationsPage } from "./tournament-admin-stations-page";
 import { TournamentAdminStreamPage } from "./tournament-admin-stream-page";
 import { TournamentNav } from "./tournament-nav";
 
@@ -44,6 +46,8 @@ export class TournamentAdminPage {
 			}),
 			bracketNameInputs: page.getByLabel(/^Bracket name *\*?$/),
 			removeBracketButtons: page.getByTestId("brackets-remove-item-button"),
+			bracketOrderItems: page.getByTestId("bracket-order-item"),
+			saveBracketOrderButton: page.getByTestId("save-bracket-order-button"),
 		};
 	}
 
@@ -65,9 +69,30 @@ export class TournamentAdminPage {
 		return new TournamentAdminStaffPage(this.page);
 	}
 
+	async openStations() {
+		await this.adminTab("Stations").click();
+		return new TournamentAdminStationsPage(this.page);
+	}
+
 	async openStream() {
 		await this.adminTab("Stream").click();
 		return new TournamentAdminStreamPage(this.page);
+	}
+
+	/** Adds fake teams through the "Add new team" popover of a test tournament. */
+	async addFakeTeams(count: number) {
+		await this.page.getByRole("button", { name: "Add new team" }).click();
+		await this.page.getByLabel("Add fake teams").fill(String(count));
+		await submit(this.page, "add-fake-teams-button");
+	}
+
+	/** Deletes every fake team through the "Add new team" popover of a test tournament. */
+	async deleteFakeTeams() {
+		await this.page.getByRole("button", { name: "Add new team" }).click();
+		await this.page
+			.getByRole("button", { name: "Delete all fake teams" })
+			.click();
+		await modalClickConfirmButton(this.page);
 	}
 
 	teamName(name: string) {
@@ -113,6 +138,18 @@ export class TournamentAdminPage {
 	/** Opens the Brackets tab, where started brackets are locked and the rest of the progression is editable. */
 	async openBrackets() {
 		await this.adminTab("Brackets").click();
+	}
+
+	/** Drags a bracket of the Brackets tab's bracket order list onto another one's spot. */
+	async dragBracket({ from, to }: { from: string; to: string }) {
+		const handle = (name: string) =>
+			this.page.getByRole("button", { name: `${name} (drag to reorder)` });
+
+		await dragAndDrop(this.page, { from: handle(from), to: handle(to) });
+	}
+
+	async saveBracketOrder() {
+		await submit(this.page, "save-bracket-order-button");
 	}
 
 	async renameBracket(nth: number, name: string) {

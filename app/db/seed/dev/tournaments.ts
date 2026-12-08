@@ -1,4 +1,12 @@
-import { addDays, addHours, addWeeks, sub, subWeeks } from "date-fns";
+import { TZDate } from "@date-fns/tz";
+import {
+	addDays,
+	addHours,
+	addMinutes,
+	addWeeks,
+	sub,
+	subWeeks,
+} from "date-fns";
 import type {
 	CastAccount,
 	TeamPickSettings,
@@ -18,17 +26,22 @@ import {
 	databaseTimestampToDate,
 	dateToDatabaseTimestamp,
 } from "~/utils/dates";
+import { invariant } from "~/utils/invariant";
 import { NZAP_YOUTUBE_ID } from "../constants";
 import { faker, unique } from "../core/faker";
 import * as showcaseNames from "../core/showcaseNames";
+import * as CalendarEventVenueFactory from "../factories/CalendarEventVenueFactory";
 import * as ImageFactory from "../factories/ImageFactory";
 import * as SavedCalendarEventFactory from "../factories/SavedCalendarEventFactory";
 import * as TournamentFactory from "../factories/TournamentFactory";
 import * as TournamentLFGTeamFactory from "../factories/TournamentLFGTeamFactory";
 import * as TournamentMatchScheduleFactory from "../factories/TournamentMatchScheduleFactory";
+import * as TournamentMatchStationFactory from "../factories/TournamentMatchStationFactory";
 import * as TournamentStaffFactory from "../factories/TournamentStaffFactory";
+import * as TournamentStationFactory from "../factories/TournamentStationFactory";
 import * as TournamentStreamerFactory from "../factories/TournamentStreamerFactory";
 import * as TournamentTeamFactory from "../factories/TournamentTeamFactory";
+import * as UserFactory from "../factories/UserFactory";
 import type { SeededBadges } from "./badges";
 import type { SeededOrganization } from "./organizations";
 import type { SeededTeams } from "./teams";
@@ -48,6 +61,19 @@ const PADDLING_POOL_CAST_ACCOUNTS: CastAccount[] = [
 		account: "UCpaddlingPoolCasts00000",
 		name: "Paddling Pool Casts",
 	},
+];
+const SWIM_OR_SINK_STATIONS = [
+	{ name: "Main stage", locationNote: "On stage" },
+	{ name: "Station 1", locationNote: "North corner, by the windows" },
+	{ name: "Station 2", locationNote: "North corner" },
+	{ name: "Station 3", locationNote: "Back wall" },
+	{ name: "Station 4", locationNote: "Back wall, next to the bar" },
+];
+const INK_ARENA_STATIONS = [
+	{ name: "Station 1", locationNote: "Hall B, front row" },
+	{ name: "Station 2", locationNote: "Hall B, front row" },
+	{ name: "Station 3", locationNote: "Hall B, back row" },
+	{ name: "Station 4", locationNote: null },
 ];
 /** Uneven counts from a custom pool: every SZ stage, half of the legal TC stages. */
 const PADDLING_POOL_TEAM_PICK: TeamPickSettings = {
@@ -88,6 +114,7 @@ const LUTI_MIN_MEMBERS = 4;
 const LUTI_MAX_MEMBERS = 8;
 
 const HISTORICAL_COUNT = 5;
+const TEST_TOURNAMENT_FAKE_TEAM_COUNT = 16;
 /** PICNIC editions from before the series had a trophy, to backfill it for. */
 const PRE_TROPHY_PICNIC_COUNT = 3;
 /** Showcase users seeded into every played tournament, so their results paginate. */
@@ -96,6 +123,13 @@ const CORE_PLAYER_COUNT = 8;
 const REGISTERED_TEAM_SHARE = 0.4;
 /** Solo players looking for a team in a tournament whose registration has closed. */
 const SUB_COUNT = 7;
+/** Name and in-game name of the players without accounts of the LAN's walk-in team. */
+const PLACEHOLDER_TEAM_MEMBERS = [
+	["Mika", "Mika#2817"],
+	["Juno", "Juno#4410"],
+	["Rhea", "Rhea#9032"],
+	["Tavi", null],
+] as const;
 
 /** One team's registration: the site team it registers as, when it is one of them. */
 type Roster = {
@@ -140,7 +174,7 @@ const ROUND_ROBIN_TO_SINGLE_ELIMINATION: Progression = [
 		type: "round_robin",
 		name: "Groups Stage",
 		requiresCheckIn: false,
-		settings: {},
+		settings: { teamsPerGroup: 4 },
 	},
 	{
 		type: "single_elimination",
@@ -266,7 +300,7 @@ export async function seedTournaments({
 	});
 	await seedPaddlingPool({ users, organizations, rosters });
 	await seedLowInk({ users, organizations, rosters });
-	await seedSwimOrSink({ users, organizations, rosters });
+	const swimOrSink = await seedSwimOrSink({ users, organizations, rosters });
 	const luti = await seedLuti({
 		users,
 		organizations,
@@ -293,12 +327,50 @@ export async function seedTournaments({
 		seriesLogoImgIds,
 	});
 
+	// last so the venue's and placeholders' random values don't shift what the other tournaments were seeded with
+	await CalendarEventVenueFactory.create({ eventId: swimOrSink.eventId });
+	await registerPlaceholderTeam(swimOrSink.id);
+	await TournamentStationFactory.createMany(
+		SWIM_OR_SINK_STATIONS.length,
+		(index) => ({
+			...SWIM_OR_SINK_STATIONS[index],
+			tournamentId: swimOrSink.id,
+		}),
+	);
+
+	await seedInkArena({ users, organizations, rosters });
+	await seedSouthernSplash({ users, organizations, rosters });
+
 	return {
 		regOpen: inTheZone,
 		nzapTeamIds,
 		castAccounts: PADDLING_POOL_CAST_ACCOUNTS,
 		luti,
 	};
+}
+
+/**
+ * The fake player pool and a test tournament filled with fake teams, swiss → SE with team picked maps, check-in
+ * open and everybody checked in so the bracket can be started right away. Its own module, seeded last, so the
+ * pool's users don't shift the ids of the users the other modules create.
+ */
+export async function seedTestTournament(users: SeededUsers) {
+	await UserFactory.createFakePlayerPool();
+
+	const tournament = await TournamentFactory.create({
+		name: "Format Test",
+		authorId: users.adminId,
+		startTimes: [dateToDatabaseTimestamp(addMinutes(new Date(), 30))],
+		mapPickingStyle: "AUTO",
+		teamPick: RANKED_MODES_TEAM_PICK,
+		bracketProgression: SWISS_TO_SINGLE_ELIMINATION,
+		isTest: true,
+	});
+
+	await TournamentTeamFactory.createFakeTeams({
+		tournamentId: tournament.id,
+		count: TEST_TOURNAMENT_FAKE_TEAM_COUNT,
+	});
 }
 
 type Ctx = {
@@ -325,7 +397,7 @@ async function seedInTheZone({
 		name,
 		authorId: users.adminId,
 		organizationId: organizations[0]?.id,
-		avatarFileName: "in-the-zone.png",
+		avatarImgId: await validatedLogoImgId("in-the-zone.png", users.adminId),
 		startTimes: [startsAt],
 		mapPickingStyle: "TO",
 		mapPoolMaps: toSetMapPool(),
@@ -378,13 +450,14 @@ async function seedInTheZone({
 	};
 }
 
-/** #2 double elim + underground, team picked SZ ×6 + TC ×3 from a custom pool, ranked — started, nothing reported. N-ZAP is seeded past the byes so he has a match going. */
-async function seedPaddlingPool({ users, rosters }: Ctx) {
+/** #2 double elim + underground, team picked SZ ×6 + TC ×3 from a custom pool, ranked, hosted by sendou.ink — started, nothing reported, WB 1.2 cast on paddling_cast so its broadcast has a match. N-ZAP is seeded past the byes so he has a match going. */
+async function seedPaddlingPool({ users, organizations, rosters }: Ctx) {
 	const tournament = await TournamentFactory.create(
 		{
 			name: nameFor("Paddling Pool"),
 			authorId: users.adminId,
-			avatarFileName: "paddling-pool.png",
+			organizationId: organizations[0]?.id,
+			avatarImgId: await validatedLogoImgId("paddling-pool.png", users.adminId),
 			startTimes: [dateToDatabaseTimestamp(hoursAgo(1))],
 			mapPickingStyle: "AUTO",
 			teamPick: PADDLING_POOL_TEAM_PICK,
@@ -410,6 +483,11 @@ async function seedPaddlingPool({ users, rosters }: Ctx) {
 	});
 
 	await TournamentFactory.startBracket(tournament.id);
+	await TournamentFactory.castMatch({
+		tournamentId: tournament.id,
+		matchId: await winnersRoundOneMatchId(tournament.id, 2),
+		twitchAccount: PADDLING_POOL_CAST_ACCOUNTS[0].account,
+	});
 	await seedSubs(tournament.id, users);
 }
 
@@ -422,8 +500,6 @@ async function seedLowInk({ users, rosters }: Ctx) {
 		mapPickingStyle: "TO",
 		mapPoolMaps: toSetMapPool(),
 		bracketProgression: SWISS_TO_SINGLE_ELIMINATION,
-		swissGroupCount: 1,
-		swissRoundCount: 4,
 	});
 
 	const teamRosters = rosters.take({
@@ -441,17 +517,16 @@ async function seedLowInk({ users, rosters }: Ctx) {
 	await TournamentFactory.playOut(tournament.id, 0);
 }
 
-/** #4 round robin → SE, TO maps — everybody checked in, not started. N-ZAP isn't registered, so it is his saved one. */
+/** #4 round robin → SE, TO maps, a LAN with a pool captain, a team of players without accounts and stations — everybody checked in, not started. N-ZAP isn't registered, so it is his saved one. */
 async function seedSwimOrSink({ users, rosters }: Ctx) {
 	const tournament = await TournamentFactory.create({
 		name: nameFor("Swim or Sink"),
 		authorId: users.adminId,
-		avatarFileName: "swim-or-sink.png",
+		avatarImgId: await validatedLogoImgId("swim-or-sink.png", users.adminId),
 		startTimes: [dateToDatabaseTimestamp(hoursAgo(1))],
 		mapPickingStyle: "TO",
 		mapPoolMaps: toSetMapPool(),
 		bracketProgression: ROUND_ROBIN_TO_SINGLE_ELIMINATION,
-		teamsPerGroup: 4,
 	});
 
 	const teamRosters = rosters.take({ teamCount: 12, teamSize: 4 });
@@ -466,6 +541,131 @@ async function seedSwimOrSink({ users, rosters }: Ctx) {
 		userId: users.nzapId,
 		tournamentId: tournament.id,
 	});
+
+	const registeredUserIds = new Set(
+		teamRosters.flatMap((roster) => roster.memberUserIds),
+	);
+	await TournamentStaffFactory.create({
+		tournamentId: tournament.id,
+		userId: users.showcaseIds.find((id) => !registeredUserIds.has(id))!,
+		role: "POOL_CAPTAIN",
+	});
+
+	return tournament;
+}
+
+/**
+ * LAN in Austin, double elimination in progress on four auto-assigned stations: round 1 played on them, every
+ * station has a match going (Station 1's a map in), Station 2 has a match queued by hand after it and a match
+ * is held in Waiting by hand. A pool captain on staff.
+ */
+async function seedInkArena({ users, rosters }: Ctx) {
+	const tournament = await TournamentFactory.create({
+		name: nameFor("Ink Arena"),
+		authorId: users.adminId,
+		startTimes: [dateToDatabaseTimestamp(hoursAgo(2))],
+		mapPickingStyle: "TO",
+		mapPoolMaps: toSetMapPool(),
+		bracketProgression: DOUBLE_ELIMINATION,
+	});
+	await CalendarEventVenueFactory.create({
+		eventId: tournament.eventId,
+		...CalendarEventVenueFactory.placeIn("Austin"),
+	});
+
+	const teamRosters = rosters.take({ teamCount: 16, teamSize: 4 });
+	await registerTeams({
+		tournamentId: tournament.id,
+		rosters: teamRosters,
+		isCheckedIn: true,
+	});
+
+	const registeredUserIds = new Set(
+		teamRosters.flatMap((roster) => roster.memberUserIds),
+	);
+	await TournamentStaffFactory.create({
+		tournamentId: tournament.id,
+		userId: users.showcaseIds.findLast((id) => !registeredUserIds.has(id))!,
+		role: "POOL_CAPTAIN",
+	});
+
+	const stations = await TournamentStationFactory.createMany(
+		INK_ARENA_STATIONS.length,
+		(index) => ({ ...INK_ARENA_STATIONS[index], tournamentId: tournament.id }),
+	);
+
+	await TournamentFactory.startBracket(tournament.id);
+	await TournamentMatchStationFactory.autoAssign(tournament.id);
+	await TournamentFactory.playMatches(tournament.id, { roundNumbers: [1] });
+	const onStations = await TournamentMatchStationFactory.autoAssign(
+		tournament.id,
+	);
+
+	const [queuedByHand, heldByHand] = await unplacedPlayableMatchIds(
+		tournament.id,
+		onStations.map((assignment) => assignment.matchId),
+	);
+	await TournamentMatchStationFactory.create({
+		matchId: queuedByHand,
+		stationId: stations[1].id,
+	});
+	await TournamentMatchStationFactory.create({
+		matchId: heldByHand,
+		stationId: null,
+	});
+
+	await TournamentFactory.playMatches(tournament.id, {
+		matchIds: [onStations[0].matchId],
+		mapCount: 1,
+	});
+}
+
+/** LAN in Melbourne with registration open, starting at 10:00 venue time in a week. No stations. */
+async function seedSouthernSplash({ users, rosters }: Ctx) {
+	const tournament = await TournamentFactory.create({
+		name: nameFor("Southern Splash"),
+		authorId: users.adminId,
+		startTimes: [
+			dateToDatabaseTimestamp(
+				venueWallClock({
+					daysAhead: 7,
+					hour: 10,
+					timeZone: "Australia/Melbourne",
+				}),
+			),
+		],
+		mapPickingStyle: "TO",
+		mapPoolMaps: toSetMapPool(),
+		bracketProgression: DOUBLE_ELIMINATION,
+	});
+	await CalendarEventVenueFactory.create({
+		eventId: tournament.eventId,
+		...CalendarEventVenueFactory.placeIn("Melbourne"),
+	});
+
+	await registerTeams({
+		tournamentId: tournament.id,
+		rosters: rosters.take({ teamCount: 6, teamSize: 4 }),
+	});
+}
+
+/** Playable matches of the first bracket neither auto-assignment nor anyone else placed, in match id order. */
+async function unplacedPlayableMatchIds(
+	tournamentId: number,
+	placedMatchIds: number[],
+) {
+	const tournament = await tournamentFromDB(tournamentId);
+
+	return tournament.brackets[0].data.match
+		.filter(
+			(match) =>
+				typeof match.opponent1?.id === "number" &&
+				typeof match.opponent2?.id === "number" &&
+				!match.winnerSide &&
+				!placedMatchIds.includes(match.id),
+		)
+		.map((match) => match.id)
+		.toSorted((a, b) => a - b);
 }
 
 /**
@@ -858,7 +1058,6 @@ async function seedHistoricalTournaments({
 				mapPickingStyle: "AUTO",
 				teamPick,
 				bracketProgression: progression,
-				teamsPerGroup: 4,
 				isRanked: isRecent,
 				badges: badgeId ? [badgeId] : [],
 				trophyId: trophies.ids[i % trophies.ids.length],
@@ -952,6 +1151,15 @@ async function seriesLogoImgId(
 	return image.id;
 }
 
+async function validatedLogoImgId(url: string, submitterUserId: number) {
+	const image = await ImageFactory.create(
+		{ submitterUserId, url },
+		{ isValidated: true },
+	);
+
+	return image.id;
+}
+
 /** Subs for a closed-registration tournament, the admin among them. Drawn from the tail of the crowd no roster reaches. */
 async function seedSubs(tournamentId: number, users: SeededUsers) {
 	const userIds = [
@@ -991,6 +1199,25 @@ async function seedTournamentExtras(tournamentId: number, users: SeededUsers) {
 		);
 		lfgTeamIds.push(team.id);
 	}
+}
+
+/** A team the organizer added of players without accounts, as at a LAN where people walk in. */
+async function registerPlaceholderTeam(tournamentId: number) {
+	const memberUserIds: number[] = [];
+	for (const [name, inGameName] of PLACEHOLDER_TEAM_MEMBERS) {
+		memberUserIds.push(
+			(await UserFactory.createPlaceholder({ name, inGameName })).id,
+		);
+	}
+
+	await TournamentTeamFactory.create(
+		{
+			tournamentId,
+			team: { name: "Walk-in Wahoos", prefersNotToHost: 0, teamId: null },
+			memberUserIds,
+		},
+		{ isCheckedIn: true },
+	);
 }
 
 async function registerTeams({
@@ -1181,6 +1408,46 @@ function daysFromNow(days: number) {
 	return new Date(Date.now() + days * 24 * 60 * 60 * 1000);
 }
 
+/** When the clock in `timeZone` reads `hour`:00, `daysAhead` days from now. */
+function venueWallClock({
+	daysAhead,
+	hour,
+	timeZone,
+}: {
+	daysAhead: number;
+	hour: number;
+	timeZone: string;
+}) {
+	const day = new TZDate(daysFromNow(daysAhead).getTime(), timeZone);
+
+	return new Date(
+		new TZDate(
+			day.getFullYear(),
+			day.getMonth(),
+			day.getDate(),
+			hour,
+			0,
+			timeZone,
+		).getTime(),
+	);
+}
+
 function hoursAgo(hours: number) {
 	return new Date(Date.now() - hours * 60 * 60 * 1000);
+}
+
+async function winnersRoundOneMatchId(tournamentId: number, number: number) {
+	const tournament = await tournamentFromDB(tournamentId);
+	const data = tournament.bracketByIdx(0)!.data;
+	const winnersGroup = data.group.find((group) => group.number === 1);
+	const roundOne = data.round.find(
+		(round) => round.groupId === winnersGroup?.id && round.number === 1,
+	);
+	const match = data.match.find(
+		(candidate) =>
+			candidate.roundId === roundOne?.id && candidate.number === number,
+	);
+	invariant(match, `Winners round 1 has no match ${number}`);
+
+	return match.id;
 }

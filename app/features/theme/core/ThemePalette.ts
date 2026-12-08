@@ -12,10 +12,10 @@ import { THEME_INPUT_LIMITS, themeInputSchema } from "~/utils/schema";
 export type ThemeInput = v.InferOutput<typeof themeInputSchema>;
 
 export const DEFAULT_THEME_INPUT: ThemeInput = {
-	baseHue: 268,
-	baseChroma: 0.05,
-	accentHue: 253,
-	accentChroma: 0.24,
+	baseHue: 284,
+	baseChroma: 0.03,
+	accentHue: 0,
+	accentChroma: 0.26,
 	bgLightness: THEME_INPUT_LIMITS.BG_LIGHTNESS_DEFAULT,
 	chatHue: null,
 	radiusBox: 3,
@@ -75,6 +75,9 @@ const DARK_SURFACE_OFFSETS: Partial<Record<number, number>> = {
 	7: 0,
 };
 
+/** Dark mode --color-base-3 (--color-text-high), lighter than its light mode slot so it keeps AA on --color-bg-higher at the lightest background */
+const DARK_TEXT_HIGH_LIGHTNESS = 0.7;
+
 /** Lightness of text drawn on top of accent fills when the fill is too light for white text */
 const DARK_TEXT_LIGHTNESS = BASE_LIGHTNESS_VALUES[7];
 
@@ -105,11 +108,12 @@ const BRIGHT_FILL = {
 };
 
 /**
- * Hues with a larger gamut than the default accent hue get proportionally more chroma
+ * Hues with a larger gamut than the reference hue get proportionally more chroma
  * so e.g. yellow can be as vivid as blue is at the same slider value.
  */
 const GAMUT_BOOST = {
-	referenceHue: DEFAULT_THEME_INPUT.accentHue,
+	/** blue, the previous default accent the boost was tuned with */
+	referenceHue: 253,
 	max: 2,
 };
 
@@ -136,6 +140,7 @@ export function build(input: ThemeInput): CustomTheme {
 			darkSurfaceOffset === undefined
 				? [lightness]
 				: [lightness, bgLightness + darkSurfaceOffset];
+		if (index === 3) lightnesses.push(DARK_TEXT_HIGH_LIGHTNESS);
 
 		return Math.min(
 			desiredChroma,
@@ -312,14 +317,14 @@ export function resolveColors(theme: CustomTheme) {
 	const darkBg = base(theme["--_base-l"], 7);
 
 	return {
-		/** light mode lightnesses, also used as dark mode text colors */
+		/** light mode lightnesses, also used as dark mode text colors (except text-high, see DARK_TEXT_HIGH_LIGHTNESS) */
 		base: lightBase,
 		dark: {
 			bg: darkBg,
 			bgHigh: base(theme["--_base-l"] + DARK_SURFACE_OFFSETS[6]!, 6),
 			bgHigher: base(theme["--_base-l"] + DARK_SURFACE_OFFSETS[5]!, 5),
 			text: lightBase[0],
-			textHigh: lightBase[3],
+			textHigh: base(DARK_TEXT_HIGH_LIGHTNESS, 3),
 			accentLow: slot("acc", 0),
 			accent: slot("acc", 1),
 			accentHigh: slot("acc", 2),
@@ -370,7 +375,7 @@ export function textContrastPairs(theme: CustomTheme) {
 
 	return [
 		{ name: "dark text", fg: dark.text, bg: dark.bgHigher },
-		{ name: "dark text-high", fg: dark.textHigh, bg: dark.bgHigh },
+		{ name: "dark text-high", fg: dark.textHigh, bg: dark.bgHigher },
 		{ name: "dark fg-accent", fg: dark.fgAccent, bg: dark.bgHigher },
 		{
 			name: "dark fg-accent on bg-accent",

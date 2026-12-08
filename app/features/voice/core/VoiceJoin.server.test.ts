@@ -1,13 +1,13 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { userIsBanned } from "~/features/ban/core/banned.server";
+import * as Bans from "~/features/ban/core/Bans.server";
 import type { ResolvedRoom } from "~/features/chat/ChatRoomResolver.server";
 import { databaseTimestampNow } from "~/utils/dates";
 import * as VoiceRepository from "../VoiceRepository.server";
 import * as VoiceAvailability from "./VoiceAvailability.server";
 import * as VoiceJoin from "./VoiceJoin.server";
 
-vi.mock("~/features/ban/core/banned.server", () => ({
-	userIsBanned: vi.fn(() => false),
+vi.mock("~/features/ban/core/Bans.server", () => ({
+	isBanned: vi.fn(() => false),
 }));
 vi.mock("../VoiceRepository.server", () => ({
 	hasBeenKicked: vi.fn(async () => false),
@@ -21,7 +21,7 @@ const TEAMMATE_ID = 2;
 const OUTSIDER_ID = 3;
 
 beforeEach(() => {
-	vi.mocked(userIsBanned).mockReturnValue(false);
+	vi.mocked(Bans.isBanned).mockReturnValue(false);
 	vi.mocked(VoiceRepository.hasBeenKicked).mockResolvedValue(false);
 	vi.mocked(VoiceAvailability.isAvailable).mockResolvedValue(true);
 });
@@ -40,7 +40,7 @@ describe("VoiceJoin.joinBlock", () => {
 		},
 		{
 			why: "banned",
-			setup: () => vi.mocked(userIsBanned).mockReturnValue(true),
+			setup: () => vi.mocked(Bans.isBanned).mockReturnValue(true),
 			userId: PLAYER_ID,
 			expected: "BANNED",
 		},
@@ -74,6 +74,45 @@ describe("VoiceJoin.joinBlock", () => {
 	test("blocks a room type without voice", async () => {
 		expect(await VoiceJoin.joinBlock(room({ type: "SCRIM" }), PLAYER_ID)).toBe(
 			"NO_ACCESS",
+		);
+	});
+});
+
+describe("VoiceJoin.joinableRoomIds", () => {
+	test("returns only the rooms the user can join", async () => {
+		const rooms = [
+			room({ roomId: 1 }),
+			room({ roomId: 2, type: "SCRIM" }),
+			room({ roomId: 3, inactive: true }),
+			room({ roomId: 4, participantUserIds: [TEAMMATE_ID] }),
+		];
+
+		expect(await VoiceJoin.joinableRoomIds(rooms, PLAYER_ID)).toEqual(
+			new Set([1]),
+		);
+	});
+
+	test("returns nothing for a banned user", async () => {
+		vi.mocked(Bans.isBanned).mockReturnValue(true);
+
+		expect(await VoiceJoin.joinableRoomIds([room()], PLAYER_ID)).toEqual(
+			new Set(),
+		);
+	});
+
+	test("leaves out a room whose voice feature is unavailable", async () => {
+		vi.mocked(VoiceAvailability.isAvailable).mockResolvedValue(false);
+
+		expect(await VoiceJoin.joinableRoomIds([room()], PLAYER_ID)).toEqual(
+			new Set(),
+		);
+	});
+
+	test("keeps a room the user was kicked from, the client's room load has the last word", async () => {
+		vi.mocked(VoiceRepository.hasBeenKicked).mockResolvedValue(true);
+
+		expect(await VoiceJoin.joinableRoomIds([room()], PLAYER_ID)).toEqual(
+			new Set([1]),
 		);
 	});
 });

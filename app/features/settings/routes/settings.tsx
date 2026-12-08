@@ -2,6 +2,7 @@ import {
 	Globe,
 	LogOut,
 	Map as MapIcon,
+	MessageSquare,
 	Palette,
 	RefreshCcw,
 	SlidersHorizontal,
@@ -28,6 +29,7 @@ import {
 	SendouTabs,
 } from "../../../components/elements/Tabs";
 import { action } from "../actions/settings.server";
+import { ChatTab } from "../components/ChatTab";
 import { LocaleTab } from "../components/LocaleTab";
 import { MatchProfileTab } from "../components/MatchProfileTab";
 import { PreferencesTab } from "../components/PreferencesTab";
@@ -74,7 +76,9 @@ export default function SettingsPage() {
 		<Main>
 			<div className="stack md">
 				<div className="stack horizontal justify-between items-center">
-					<h2 className="text-lg">{t("common:pages.settings")}</h2>
+					<h2 className="text-lg whitespace-nowrap">
+						{t("common:pages.settings")}
+					</h2>
 					{user ? (
 						<div className="stack horizontal sm flex-wrap justify-end">
 							<form method="post" action={DISCORD_REFRESH_URL}>
@@ -102,7 +106,6 @@ export default function SettingsPage() {
 				</div>
 				<SendouTabs
 					orientation="vertical"
-					horizontalBelow={720}
 					selectedKey={activeTab}
 					onSelectionChange={handleSelectionChange}
 				>
@@ -128,6 +131,11 @@ export default function SettingsPage() {
 								{t("settings:tabs.sounds")}
 							</SendouTab>
 						) : null}
+						{user ? (
+							<SendouTab id="chat" icon={<MessageSquare />}>
+								{t("settings:tabs.chat")}
+							</SendouTab>
+						) : null}
 					</SendouTabList>
 					{user ? (
 						<SendouTabPanel id="preferences">
@@ -148,6 +156,11 @@ export default function SettingsPage() {
 					{user ? (
 						<SendouTabPanel id="sounds">
 							<SoundsTab />
+						</SendouTabPanel>
+					) : null}
+					{user ? (
+						<SendouTabPanel id="chat">
+							<ChatTab />
 						</SendouTabPanel>
 					) : null}
 				</SendouTabs>

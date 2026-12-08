@@ -1,0 +1,211 @@
+.rosters {
+	position: absolute;
+	inset: 0;
+}
+
+.header {
+	--bc-enter-y: calc(var(--bc-enter-distance) * -1);
+
+	position: absolute;
+	top: var(--rosters-header-top);
+	right: 0;
+	left: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 28px;
+	animation: var(--bc-anim-enter) var(--bc-enter-duration) var(--bc-ease)
+		var(--scene-enter-delay) both;
+}
+
+.tournamentLogo {
+	width: var(--rosters-logo-size);
+	height: var(--rosters-logo-size);
+}
+
+.headerText {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+	max-width: 1400px;
+}
+
+.tournamentName {
+	/* descenders past the tight line height */
+	overflow: clip;
+	overflow-clip-margin: 0.25em;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.teams {
+	position: absolute;
+	top: var(--rosters-teams-top);
+	right: var(--rosters-inline-margin);
+	bottom: 56px;
+	left: var(--rosters-inline-margin);
+	display: grid;
+	grid-template-rows: auto 1fr;
+	grid-template-columns: 1fr 1fr;
+	gap: 32px var(--rosters-teams-gap);
+}
+
+/* between the teams, on their header lines (the bottom of the headers' row) */
+.versus,
+.score {
+	position: absolute;
+	bottom: calc(var(--team-header-border) / 2 - var(--middle-size) / 2);
+	left: 50%;
+	grid-row: 1 / 2;
+	grid-column: 1 / -1;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	min-width: var(--middle-size);
+	height: var(--middle-size);
+	translate: -50% 0;
+	animation: var(--bc-anim-enter) var(--bc-enter-duration) var(--bc-ease)
+		calc(var(--scene-enter-delay) + 3 * var(--bc-stagger)) both;
+}
+
+.versus {
+	--middle-size: var(--rosters-versus-size);
+}
+
+.score {
+	--middle-size: var(--rosters-score-size);
+
+	& [data-team] {
+		display: grid;
+		place-items: center;
+		min-width: calc(var(--middle-size) * 1.1);
+		height: 100%;
+	}
+
+	/* the numbers centered on what the slant leaves of their halves */
+	& [data-team="a"] {
+		padding-inline: 24px calc(12px + var(--rosters-score-slant) / 2);
+	}
+
+	& [data-team="b"] {
+		margin-left: calc(
+			var(--rosters-score-divider) -
+			var(--rosters-score-slant)
+		);
+		padding-inline: calc(12px + var(--rosters-score-slant) / 2) 24px;
+	}
+}
+
+.team {
+	--bc-enter-x: calc(var(--bc-enter-distance) * -1);
+
+	/* both headers in one row, as tall as the taller one, so the rosters below line up */
+	display: grid;
+	grid-row: span 2;
+	grid-template-rows: subgrid;
+	grid-template-columns: minmax(0, 1fr);
+	min-width: 0;
+
+	&[data-team="b"] {
+		--bc-enter-x: var(--bc-enter-distance);
+	}
+}
+
+.teamHeader {
+	display: flex;
+	align-items: center;
+	gap: 28px;
+	padding-bottom: var(--team-header-padding);
+	animation: var(--bc-anim-enter) var(--bc-enter-duration) var(--bc-ease)
+		calc(var(--scene-enter-delay) + var(--bc-stagger)) both;
+
+	[data-team="b"] > & {
+		flex-direction: row-reverse;
+	}
+}
+
+.teamLogo {
+	width: var(--rosters-team-logo-size);
+}
+
+.teamTitle {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 8px;
+	min-width: 0;
+
+	[data-team="b"] & {
+		align-items: flex-end;
+	}
+}
+
+/* a long name wraps to a second line, then shrinks to fit (useFitText) */
+.teamName {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	line-clamp: 2;
+	max-width: 100%;
+	margin: 0;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+}
+
+.seed {
+	padding: 2px 12px;
+}
+
+.players {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.player {
+	display: flex;
+	align-items: center;
+	gap: 24px;
+	height: var(--rosters-player-height);
+	padding: 0 24px;
+	animation: var(--bc-anim-enter) var(--bc-enter-duration) var(--bc-ease)
+		calc(var(--scene-enter-delay) + (var(--i) + 2) * var(--bc-stagger)) both;
+
+	[data-team="b"] & {
+		flex-direction: row-reverse;
+	}
+}
+
+.avatar {
+	flex-shrink: 0;
+	width: calc(var(--rosters-player-height) - 28px);
+	height: calc(var(--rosters-player-height) - 28px);
+}
+
+.playerName {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.playerReading {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	line-height: 1.2;
+}
+
+.weapons {
+	display: flex;
+	gap: 10px;
+
+	[data-team="b"] & {
+		flex-direction: row-reverse;
+	}
+}

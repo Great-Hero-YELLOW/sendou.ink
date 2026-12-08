@@ -1,4 +1,4 @@
-import { subMinutes } from "date-fns";
+import { addHours, addMinutes, subMinutes } from "date-fns";
 import { beforeEach, describe, expect, test } from "vitest";
 import * as AssociationFactory from "~/db/seed/factories/AssociationFactory";
 import * as FriendshipFactory from "~/db/seed/factories/FriendshipFactory";
@@ -13,6 +13,7 @@ import * as LobbySet from "./core/LobbySet";
 import "./core/LobbyProgression.server";
 import * as LobbyMatchRepository from "./LobbyMatchRepository.server";
 import * as LobbyRepository from "./LobbyRepository.server";
+import { FRIEND_UPCOMING_LOBBY_WINDOW_HOURS } from "./lobbies-constants";
 import { editArgs } from "./tests/fixtures";
 
 const users = UserFactory.pool();
@@ -21,28 +22,16 @@ const hostId = () => users.id(1);
 const memberId = () => users.id(2);
 const outsiderId = () => users.id(3);
 
-describe("LobbyRepository visibility", () => {
+describe("LobbyRepository.findById", () => {
 	beforeEach(async () => {
 		await users.create(3);
 	});
-
-	const associationLobby = async () => {
-		const association = await AssociationFactory.create(
-			{ userId: hostId() },
-			{ memberUserIds: [memberId()] },
-		);
-
-		return LobbyFactory.create({
-			hostUserId: hostId(),
-			visibility: { forAssociation: association.id },
-		});
-	};
 
 	test.each([
 		{ why: "a member sees it", viewer: memberId, expected: true },
 		{ why: "an outsider doesn't", viewer: outsiderId, expected: false },
 		{ why: "the host does", viewer: hostId, expected: true },
-	])("$why", async ({ viewer, expected }) => {
+	])("limited to an association: $why", async ({ viewer, expected }) => {
 		const lobby = await associationLobby();
 
 		const found = await withUserId(viewer(), () =>
@@ -56,15 +45,6 @@ describe("LobbyRepository visibility", () => {
 		expect(
 			listed.upcoming.some((listedLobby) => listedLobby.id === lobby.id),
 		).toBe(expected);
-	});
-
-	test("logged out see public lobbies only", async () => {
-		const publicLobby = await LobbyFactory.create({ hostUserId: hostId() });
-		await associationLobby();
-
-		const listed = await withNoUser(() => LobbyRepository.findAllForIndex());
-
-		expect(listed.upcoming.map((lobby) => lobby.id)).toEqual([publicLobby.id]);
 	});
 
 	test("a signed up participant always sees the lobby", async () => {
@@ -155,26 +135,10 @@ describe("LobbyRepository visibility", () => {
 	});
 
 	test.each([
-		{ why: "a link-only lobby is", visibility: "LINK_ONLY", expected: true },
-		{ why: "a public lobby isn't", visibility: null, expected: false },
-	] as const)("isLinkOnlyById: $why", async ({ visibility, expected }) => {
-		const lobby = await LobbyFactory.create({
-			hostUserId: hostId(),
-			visibility,
-		});
-
-		expect(await LobbyRepository.isLinkOnlyById(lobby.id)).toBe(expected);
-	});
-
-	test("isLinkOnlyById: a missing lobby isn't", async () => {
-		expect(await LobbyRepository.isLinkOnlyById(999_999)).toBe(false);
-	});
-
-	test.each([
 		{ why: "the host gets it", viewer: hostId, hasKey: true },
 		{ why: "a member doesn't", viewer: memberId, hasKey: false },
 	])(
-		"share key of a lobby with visibility: $why",
+		"share key of a lobby limited to an association: $why",
 		async ({ viewer, hasKey }) => {
 			const lobby = await associationLobby();
 
@@ -206,7 +170,60 @@ describe("LobbyRepository visibility", () => {
 		expect(Boolean(found)).toBe(expected);
 	});
 
-	test("edit: opening a lobby to everyone shows it to outsiders", async () => {
+	test("a deleted tournament leaves the lobby its copy of the map pool", async () => {
+		const mapPool = [{ mode: "SZ" as const, stageId: 1 as const }];
+		const tournament = await TournamentFactory.create({
+			authorId: hostId(),
+			mapPoolMaps: mapPool,
+		});
+		const lobby = await LobbyFactory.create({
+			hostUserId: hostId(),
+			modes: ["SZ"],
+			mapPool,
+			mapsTournamentId: tournament.id,
+		});
+
+		await CalendarRepository.deleteById(tournament.eventId);
+
+		const found = await withUserId(hostId(), () =>
+			LobbyRepository.findById(lobby.id),
+		);
+		expect(found).toMatchObject({
+			mapPool,
+			mapsTournamentId: null,
+			mapsTournamentName: null,
+		});
+	});
+});
+
+describe("LobbyRepository.isLinkOnlyById", () => {
+	beforeEach(async () => {
+		await users.create(1);
+	});
+
+	test.each([
+		{ why: "a link-only lobby is", visibility: "LINK_ONLY", expected: true },
+		{ why: "a public lobby isn't", visibility: null, expected: false },
+	] as const)("$why", async ({ visibility, expected }) => {
+		const lobby = await LobbyFactory.create({
+			hostUserId: hostId(),
+			visibility,
+		});
+
+		expect(await LobbyRepository.isLinkOnlyById(lobby.id)).toBe(expected);
+	});
+
+	test("a missing lobby isn't", async () => {
+		expect(await LobbyRepository.isLinkOnlyById(999_999)).toBe(false);
+	});
+});
+
+describe("LobbyRepository.edit", () => {
+	beforeEach(async () => {
+		await users.create(3);
+	});
+
+	test("opening a lobby to everyone shows it to outsiders", async () => {
 		const lobby = await associationLobby();
 
 		await LobbyRepository.edit(
@@ -219,7 +236,7 @@ describe("LobbyRepository visibility", () => {
 		expect(found?.isPrivate).toBe(false);
 	});
 
-	test("edit: making a lobby link-only keeps its share key", async () => {
+	test("making a lobby link-only keeps its share key", async () => {
 		const lobby = await LobbyFactory.create({ hostUserId: hostId() });
 		const shareKey = await hostShareKeyOf(lobby.id);
 
@@ -233,8 +250,14 @@ describe("LobbyRepository visibility", () => {
 			await withUserId(outsiderId(), () => LobbyRepository.findById(lobby.id)),
 		).toBeUndefined();
 	});
+});
 
-	test("resetShareKey: the old key stops working", async () => {
+describe("LobbyRepository.resetShareKey", () => {
+	beforeEach(async () => {
+		await users.create(3);
+	});
+
+	test("the old key stops working", async () => {
 		const lobby = await LobbyFactory.create({
 			hostUserId: hostId(),
 			visibility: "LINK_ONLY",
@@ -249,8 +272,14 @@ describe("LobbyRepository visibility", () => {
 		expect(found).toBeUndefined();
 		expect(await hostShareKeyOf(lobby.id)).not.toBe(oldShareKey);
 	});
+});
 
-	test("findVisibilityRowsById: lists the steps in order with association names", async () => {
+describe("LobbyRepository.findVisibilityRowsById", () => {
+	beforeEach(async () => {
+		await users.create(1);
+	});
+
+	test("lists the steps in order with association names", async () => {
 		const association = await AssociationFactory.create({
 			userId: hostId(),
 			name: "Night owls",
@@ -275,6 +304,87 @@ describe("LobbyRepository visibility", () => {
 	});
 });
 
+describe("LobbyRepository.findAllJoinableStartingBefore", () => {
+	beforeEach(async () => {
+		await users.create(10);
+	});
+
+	const joinableIds = async () =>
+		(
+			await LobbyRepository.findAllJoinableStartingBefore({
+				userId: outsiderId(),
+				startsBefore: dateToDatabaseTimestamp(addHours(new Date(), 1)),
+				limit: 10,
+			})
+		).map((lobby) => lobby.id);
+
+	test("lists running and soon starting lobbies with a free spot, soonest first", async () => {
+		const soon = await LobbyFactory.create({
+			hostUserId: hostId(),
+			startsAt: dateToDatabaseTimestamp(addMinutes(new Date(), 30)),
+		});
+		const running = await LobbyFactory.create({
+			hostUserId: hostId(),
+			startsAt: dateToDatabaseTimestamp(subMinutes(new Date(), 30)),
+		});
+		await LobbyFactory.create({
+			hostUserId: hostId(),
+			startsAt: dateToDatabaseTimestamp(addHours(new Date(), 2)),
+		});
+
+		expect(await joinableIds()).toEqual([running.id, soon.id]);
+	});
+
+	test("leaves out full, ended and invisible lobbies and ones the user is in", async () => {
+		await LobbyFactory.create(
+			{ hostUserId: hostId() },
+			{ signedUpUserIds: users.ids(10).slice(3) },
+		);
+		await LobbyFactory.create({ hostUserId: hostId() }, { isEnded: true });
+		await LobbyFactory.create(
+			{ hostUserId: hostId() },
+			{ signedUpUserIds: [outsiderId()] },
+		);
+		await associationLobby();
+
+		expect(await joinableIds()).toEqual([]);
+	});
+
+	test("leaves out a lobby the user was kicked from", async () => {
+		await LobbyFactory.create(
+			{ hostUserId: hostId() },
+			{ kickedUserIds: [outsiderId()] },
+		);
+
+		expect(await joinableIds()).toEqual([]);
+	});
+
+	test("a waitlist doesn't take spots", async () => {
+		const lobby = await LobbyFactory.create(
+			{
+				hostUserId: hostId(),
+				startsAt: dateToDatabaseTimestamp(subMinutes(new Date(), 1)),
+			},
+			{ lateWaitlistedUserIds: users.ids(10).slice(3) },
+		);
+
+		expect(await joinableIds()).toEqual([lobby.id]);
+	});
+});
+
+/** A lobby of the host limited to an association the member is in. */
+async function associationLobby() {
+	const association = await AssociationFactory.create(
+		{ userId: hostId() },
+		{ memberUserIds: [memberId()] },
+	);
+
+	return LobbyFactory.create({
+		hostUserId: hostId(),
+		visibility: { forAssociation: association.id },
+	});
+}
+
 async function hostShareKeyOf(lobbyId: number) {
 	const lobby = await withUserId(hostId(), () =>
 		LobbyRepository.findById(lobbyId),
@@ -286,6 +396,15 @@ async function hostShareKeyOf(lobbyId: number) {
 describe("LobbyRepository.findAllForIndex", () => {
 	beforeEach(async () => {
 		await users.create(9);
+	});
+
+	test("logged out see public lobbies only", async () => {
+		const publicLobby = await LobbyFactory.create({ hostUserId: hostId() });
+		await associationLobby();
+
+		const listed = await withNoUser(() => LobbyRepository.findAllForIndex());
+
+		expect(listed.upcoming.map((lobby) => lobby.id)).toEqual([publicLobby.id]);
 	});
 
 	test("lists ended lobbies the viewer was in only", async () => {
@@ -497,53 +616,105 @@ describe("LobbyRepository.end", () => {
 
 describe("LobbyRepository.findAllUpcomingOfFriendsByUserId", () => {
 	beforeEach(async () => {
-		await users.create(3);
-	});
-
-	test("lists a friend's upcoming lobby the viewer isn't in", async () => {
+		await users.create(10);
 		await FriendshipFactory.create({
 			userOneId: Math.min(hostId(), memberId()),
 			userTwoId: Math.max(hostId(), memberId()),
 		});
+	});
+
+	test("lists a friend's upcoming lobby the viewer isn't in", async () => {
 		const lobby = await LobbyFactory.create({ hostUserId: hostId() });
 
-		const rows = await LobbyRepository.findAllUpcomingOfFriendsByUserId(
-			memberId(),
+		expect(await upcomingOfFriendsOfMember()).toEqual([[hostId(), lobby.id]]);
+	});
+
+	test("leaves out a lobby the viewer signed up for", async () => {
+		await LobbyFactory.create(
+			{ hostUserId: hostId() },
+			{ signedUpUserIds: [memberId()] },
 		);
 
-		expect(rows.map((row) => [row.friendId, row.lobbyId])).toEqual([
-			[hostId(), lobby.id],
-		]);
+		expect(await upcomingOfFriendsOfMember()).toEqual([]);
+	});
+
+	test("leaves out a lobby with no spot free, the waitlist not counting as players", async () => {
+		await LobbyFactory.create(
+			{ hostUserId: hostId() },
+			{ signedUpUserIds: users.ids(10).slice(2) },
+		);
+
+		expect(await upcomingOfFriendsOfMember()).toEqual([]);
+	});
+
+	test.each([
+		{
+			why: "lists one starting within the window",
+			startsInHours: FRIEND_UPCOMING_LOBBY_WINDOW_HOURS - 1,
+			isListed: true,
+		},
+		{
+			why: "leaves out one starting after the window",
+			startsInHours: FRIEND_UPCOMING_LOBBY_WINDOW_HOURS + 1,
+			isListed: false,
+		},
+	])("$why", async ({ startsInHours, isListed }) => {
+		await LobbyFactory.create({
+			hostUserId: hostId(),
+			startsAt: dateToDatabaseTimestamp(addHours(new Date(), startsInHours)),
+		});
+
+		expect(await upcomingOfFriendsOfMember()).toHaveLength(isListed ? 1 : 0);
 	});
 });
 
-describe("LobbyRepository.findById maps tournament", () => {
+async function upcomingOfFriendsOfMember() {
+	const rows = await LobbyRepository.findAllUpcomingOfFriendsByUserId(
+		memberId(),
+	);
+
+	return rows.map((row) => [row.friendId, row.lobbyId]);
+}
+
+describe("LobbyRepository.findAllVisible", () => {
 	beforeEach(async () => {
-		await users.create(1);
+		await users.create(10);
 	});
 
-	test("a deleted tournament leaves the lobby its copy of the map pool", async () => {
-		const mapPool = [{ mode: "SZ" as const, stageId: 1 as const }];
-		const tournament = await TournamentFactory.create({
-			authorId: hostId(),
-			mapPoolMaps: mapPool,
-		});
-		const lobby = await LobbyFactory.create({
-			hostUserId: hostId(),
-			modes: ["SZ"],
-			mapPool,
-			mapsTournamentId: tournament.id,
-		});
-
-		await CalendarRepository.deleteById(tournament.eventId);
-
-		const found = await withUserId(hostId(), () =>
-			LobbyRepository.findById(lobby.id),
+	test("counts the players in the room, the waitlist left out", async () => {
+		const lobby = await LobbyFactory.create(
+			{ hostUserId: hostId() },
+			{ signedUpUserIds: [...users.ids(10).slice(3), memberId()] },
 		);
-		expect(found).toMatchObject({
-			mapPool,
-			mapsTournamentId: null,
-			mapsTournamentName: null,
+
+		const [visible] = await LobbyRepository.findAllVisible({
+			userId: outsiderId(),
+			lobbyIds: [lobby.id],
+		});
+
+		expect(visible).toMatchObject({
+			playerCount: 8,
+			roomSize: 8,
+			hasOpenSlot: false,
+			isUserParticipant: false,
+		});
+	});
+
+	test("a lobby with a spot free has an open slot", async () => {
+		const lobby = await LobbyFactory.create(
+			{ hostUserId: hostId() },
+			{ signedUpUserIds: [memberId()] },
+		);
+
+		const [visible] = await LobbyRepository.findAllVisible({
+			userId: memberId(),
+			lobbyIds: [lobby.id],
+		});
+
+		expect(visible).toMatchObject({
+			playerCount: 2,
+			hasOpenSlot: true,
+			isUserParticipant: true,
 		});
 	});
 });

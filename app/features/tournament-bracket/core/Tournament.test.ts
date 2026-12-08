@@ -473,6 +473,25 @@ describe("Adjusting team starting bracket", () => {
 		expect(tournament.brackets[1].participantTournamentTeamIds).toHaveLength(2);
 	});
 
+	test("leaves dropped out teams out of an unstarted starting bracket", () => {
+		const tournament = testTournament({
+			ctx: {
+				teams: [0, 0, 1, 1, 1].map((startingBracketIdx, i) =>
+					tournamentCtxTeam(i + 1, {
+						startingBracketIdx,
+						droppedOut: toDBBoolean(i + 1 === 5),
+					}),
+				),
+				settings: {
+					bracketProgression: progressions.manyStartBrackets,
+				},
+			},
+		});
+
+		expect(tournament.brackets[1].participantTournamentTeamIds).toEqual([3, 4]);
+		expect(tournament.eligibleTeamsCountOfBracket(1)).toBe(2);
+	});
+
 	test("handles too high bracket idx gracefully", () => {
 		const tournament = createTournament([0, 0, 0, 10]);
 
@@ -866,6 +885,80 @@ describe("follow-up bracket check-in shared between brackets", () => {
 	});
 });
 
+describe("follow-up bracket preview before its check-in opens", () => {
+	const finalsStartingIn = (minutes: number) => {
+		const data = Engine.create({
+			type: "round_robin",
+			seeding: [1, 2, 3, 4],
+			settings: { groupCount: 1 },
+		});
+		finishPendingMatches(data);
+
+		const tournament = testTournament({
+			data,
+			ctx: {
+				settings: {
+					bracketProgression: [
+						{
+							name: "Groups",
+							type: "round_robin",
+							requiresCheckIn: false,
+							settings: {},
+						},
+						{
+							name: "Finals",
+							type: "single_elimination",
+							requiresCheckIn: true,
+							startTime: dateToDatabaseTimestamp(
+								addMinutes(new Date(), minutes),
+							),
+							settings: {},
+							sources: [{ bracketIdx: 0, placements: [1, 2, 3] }],
+						},
+					],
+				},
+				teams: [1, 2, 3, 4].map((teamId) =>
+					tournamentCtxTeam(teamId, {
+						checkIns: [
+							{ checkedInAt: 1, bracketIdx: null, isCheckOut: 0 },
+							...(teamId === 1
+								? [{ checkedInAt: 2, bracketIdx: 1, isCheckOut: 0 as const }]
+								: []),
+						],
+					}),
+				),
+			},
+		});
+
+		return { tournament, finals: tournament.bracketByIdx(1)! };
+	};
+
+	test("previews every team headed to the bracket", () => {
+		const { finals } = finalsStartingIn(24 * 60);
+
+		expect(finals.previewSeeding).toHaveLength(3);
+	});
+
+	test("keeps the teams not checked in pending check-in", () => {
+		const { finals } = finalsStartingIn(24 * 60);
+
+		expect(finals.teamsPendingCheckIn).toHaveLength(2);
+	});
+
+	test("counts each team of the bracket once", () => {
+		const { tournament } = finalsStartingIn(24 * 60);
+
+		expect(tournament.eligibleTeamsCountOfBracket(1)).toBe(3);
+	});
+
+	test("previews only the checked in teams once its check-in is open", () => {
+		const { tournament, finals } = finalsStartingIn(30);
+
+		expect(finals.previewSeeding).toEqual([1]);
+		expect(tournament.eligibleTeamsCountOfBracket(1)).toBe(3);
+	});
+});
+
 describe("Swiss early advance bracket sourcing", () => {
 	const progressionWithConsolation: Progression.ParsedBracket[] = [
 		{
@@ -1064,6 +1157,40 @@ describe("matchCanBeReopened", () => {
 	});
 });
 
+describe("canReportAnyScore", () => {
+	const authorId = 1;
+	const organizerId = 2;
+	const streamerId = 3;
+	const outsiderId = 4;
+
+	const tournament = testTournament({
+		ctx: {
+			permissions: {
+				ADMIN: [authorId],
+				ORGANIZE: [authorId, organizerId],
+				MANAGE_MATCHES: [authorId, organizerId, streamerId],
+				REPORT_SCORES: [authorId, organizerId, streamerId],
+				EDIT_EVENT_INFO: [authorId],
+				EDIT_IN_GAME_NAMES: [],
+			},
+		},
+	});
+
+	test.each([
+		{ why: "author", userId: authorId, expected: true },
+		{ why: "organizer", userId: organizerId, expected: true },
+		{ why: "streamer", userId: streamerId, expected: true },
+		{ why: "outsider", userId: outsiderId, expected: false },
+		{ why: "logged out", userId: undefined, expected: false },
+	])("$why: $expected", ({ userId, expected }) => {
+		expect(
+			tournament.canReportAnyScore(
+				userId === undefined ? undefined : { id: userId },
+			),
+		).toBe(expected);
+	});
+});
+
 describe("Follow-up bracket teams after a drop out moved the standings", () => {
 	// groups -> Redemption (3rd & 4th) -> Top Cut (top 2 of the groups and of Redemption)
 	const redemptionPlayedThenRunnerUpDropped = () => {
@@ -1114,5 +1241,214 @@ describe("Follow-up bracket teams after a drop out moved the standings", () => {
 		const topCut = redemptionPlayedThenRunnerUpDropped().bracketByIdx(2)!;
 
 		expect(topCut.previewSeeding?.toSorted()).toEqual([1, 3, 4]);
+	});
+});
+
+describe("canAddNewSubPostAsOrganizer", () => {
+	const startsInAnHour = dateToDatabaseTimestamp(addMinutes(new Date(), 60));
+	const anHourAgo = dateToDatabaseTimestamp(addMinutes(new Date(), -60));
+	const settings = { bracketProgression: progressions.singleElimination };
+
+	const playedFinal = () => {
+		const final = Engine.create({
+			type: "single_elimination",
+			seeding: [1, 2],
+			settings: null,
+		});
+
+		return Engine.reportResult(final, {
+			matchId: final.match[0].id,
+			scores: [2, 0],
+			winnerSide: "opponent1",
+		}).data;
+	};
+
+	test.each([
+		{
+			why: "registration open",
+			args: { ctx: { startsAt: startsInAnHour, settings } },
+			forPlayers: true,
+			expected: true,
+		},
+		{
+			why: "registration closed ahead of the start",
+			args: {
+				ctx: {
+					startsAt: startsInAnHour,
+					settings: { ...settings, regClosesAt: anHourAgo },
+				},
+			},
+			forPlayers: false,
+			expected: true,
+		},
+		{
+			why: "tournament underway",
+			args: { ctx: { startsAt: anHourAgo, settings } },
+			forPlayers: true,
+			expected: true,
+		},
+		{
+			why: "every match played but not finalized",
+			args: { data: playedFinal(), ctx: { startsAt: anHourAgo, settings } },
+			forPlayers: true,
+			expected: false,
+		},
+		{
+			why: "finalized",
+			args: { ctx: { startsAt: anHourAgo, settings, isFinalized: 1 } },
+			forPlayers: false,
+			expected: false,
+		},
+		{
+			why: "subs disabled",
+			args: {
+				ctx: {
+					startsAt: startsInAnHour,
+					settings: { ...settings, enableSubs: false },
+				},
+			},
+			forPlayers: false,
+			expected: false,
+		},
+		{
+			why: "invitational",
+			args: {
+				ctx: {
+					startsAt: startsInAnHour,
+					settings: { ...settings, isInvitational: true },
+				},
+			},
+			forPlayers: false,
+			expected: false,
+		},
+	] as const)("$why: $expected", ({ args, forPlayers, expected }) => {
+		const tournament = testTournament(args);
+
+		expect(tournament.canAddNewSubPostAsOrganizer).toBe(expected);
+		expect(tournament.canAddNewSubPost).toBe(forPlayers);
+	});
+});
+
+describe("startedMatchByTeamId", () => {
+	const fourTeamBracket = () =>
+		Engine.create({
+			type: "single_elimination",
+			seeding: [1, 2, 3, 4],
+			settings: null,
+		});
+
+	const withWinner = (
+		data: ReturnType<typeof fourTeamBracket>,
+		winnerTeamId: number,
+	) => {
+		const match = data.match.find(
+			(candidate) =>
+				candidate.opponent1?.id === winnerTeamId ||
+				candidate.opponent2?.id === winnerTeamId,
+		)!;
+		const winnerSide =
+			match.opponent1?.id === winnerTeamId ? "opponent1" : "opponent2";
+
+		return Engine.reportResult(data, {
+			matchId: match.id,
+			scores: winnerSide === "opponent1" ? [2, 0] : [0, 2],
+			winnerSide,
+		}).data;
+	};
+
+	const singleElimination = (data: ReturnType<typeof fourTeamBracket>) =>
+		testTournament({
+			data,
+			ctx: { settings: { bracketProgression: progressions.singleElimination } },
+		});
+
+	const teamIdsOf = (match: ReturnType<Tournament["startedMatchByTeamId"]>) => [
+		match?.opponent1?.id,
+		match?.opponent2?.id,
+	];
+
+	test("returns the match the team can play right now", () => {
+		const tournament = singleElimination(fourTeamBracket());
+
+		expect(teamIdsOf(tournament.startedMatchByTeamId(1))).toContain(1);
+	});
+
+	test("returns nothing while the winner waits for their next opponent", () => {
+		const tournament = singleElimination(withWinner(fourTeamBracket(), 1));
+
+		expect(tournament.startedMatchByTeamId(1)).toBeNull();
+	});
+
+	test("returns nothing for a team that was knocked out", () => {
+		const data = fourTeamBracket();
+		const firstMatchOfTeamOne = singleElimination(data).startedMatchByTeamId(1);
+		const [loserTeamId] = teamIdsOf(firstMatchOfTeamOne).filter(
+			(teamId) => teamId !== 1,
+		);
+
+		const tournament = singleElimination(withWinner(data, 1));
+
+		expect(tournament.startedMatchByTeamId(loserTeamId!)).toBeNull();
+	});
+
+	test("returns the next match once both of its teams are known", () => {
+		const tournament = singleElimination(
+			withWinner(withWinner(fourTeamBracket(), 1), 2),
+		);
+
+		expect(teamIdsOf(tournament.startedMatchByTeamId(1))).toEqual(
+			expect.arrayContaining([1, 2]),
+		);
+	});
+
+	test("returns nothing for a team that is in no match", () => {
+		const tournament = singleElimination(fourTeamBracket());
+
+		expect(tournament.startedMatchByTeamId(99)).toBeNull();
+	});
+
+	test("ignores the preview of a bracket that has not started", () => {
+		const tournament = testTournament({
+			ctx: {
+				teams: [1, 2, 3, 4].map((teamId) => tournamentCtxTeam(teamId)),
+				settings: { bracketProgression: progressions.singleElimination },
+			},
+		});
+
+		expect(tournament.brackets[0].preview).toBe(true);
+		expect(tournament.startedMatchByTeamId(1)).toBeNull();
+	});
+
+	test("finds the match in a later bracket when the earlier one is over", () => {
+		let groups = Engine.create({
+			type: "round_robin",
+			seeding: [1, 2],
+			settings: { teamsPerGroup: 2 },
+		});
+		for (const match of groups.match) {
+			groups = Engine.reportResult(groups, {
+				matchId: match.id,
+				scores: [2, 0],
+				winnerSide: "opponent1",
+			}).data;
+		}
+		const finals = Engine.create({
+			type: "single_elimination",
+			seeding: [1, 2],
+			settings: null,
+		});
+
+		const tournament = testTournament({
+			data: mergeStages(groups, finals),
+			ctx: {
+				settings: {
+					bracketProgression: progressions.roundRobinToSingleElimination,
+				},
+			},
+		});
+
+		const match = tournament.startedMatchByTeamId(1);
+		expect(match).not.toBeNull();
+		expect(tournament.matchIdToBracketIdx(match!.id)).toBe(1);
 	});
 });

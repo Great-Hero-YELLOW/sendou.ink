@@ -1,22 +1,18 @@
 import { sub } from "date-fns";
-import {
-	type ExpressionBuilder,
-	type NotNull,
-	type SqlBool,
-	sql,
-	type Transaction,
-} from "kysely";
+import type { ExpressionBuilder, NotNull, Transaction } from "kysely";
 import * as R from "remeda";
 import { db } from "~/db/sql";
 import type { DB } from "~/db/tables";
 import { DEV_IDS } from "~/features/admin/admin-constants";
 import type { MainWeaponId } from "~/modules/in-game-lists/types";
+import { isSupporter } from "~/modules/permissions/utils";
 import { databaseTimestampNow, databaseTimestampToDate } from "~/utils/dates";
 import { ConcurrentModificationError } from "~/utils/errors";
 import {
 	calendarEventNameMatchesSeries,
 	calendarEventStartTime,
 	commonUserSelect,
+	isStartingDivisionTier,
 	jsonArrayFrom,
 	jsonObjectFrom,
 	tournamentLogoWithDefault,
@@ -24,6 +20,7 @@ import {
 } from "~/utils/kysely.server";
 import { getTentativeTier } from "../tournament-organization/core/tentativeTiers.server";
 import { sortTrophiesByFavorites } from "../user-page/core/trophy-sorting.server";
+import * as UserRepository from "../user-page/UserRepository.server";
 import * as XpTrophy from "./core/XpTrophy";
 import { TROPHY_APPROVALS_REQUIRED } from "./trophies-constants";
 import { hasUpcomingTournamentSoon } from "./trophies-utils";
@@ -202,7 +199,6 @@ async function findOwnedTrophies(userId: number) {
 	const tournamentRows = await db
 		.selectFrom("TrophyOwner")
 		.innerJoin("Trophy", "Trophy.id", "TrophyOwner.trophyId")
-		.innerJoin("User", "User.id", "TrophyOwner.userId")
 		.select(({ fn }) => [
 			fn.count<number>("TrophyOwner.trophyId").as("count"),
 			fn.min<number | null>("TrophyOwner.tier").as("tier"),
@@ -210,9 +206,6 @@ async function findOwnedTrophies(userId: number) {
 			"Trophy.name",
 			"Trophy.model",
 			"Trophy.code",
-			"User.favoriteTrophyIds",
-			"User.hiddenTrophyIds",
-			"User.patronTier",
 		])
 		.where("TrophyOwner.userId", "=", userId)
 		.groupBy(["TrophyOwner.trophyId", "TrophyOwner.userId"])
@@ -221,16 +214,7 @@ async function findOwnedTrophies(userId: number) {
 	const specialRows = await db
 		.selectFrom("SpecialTrophyOwner")
 		.innerJoin("Trophy", "Trophy.id", "SpecialTrophyOwner.trophyId")
-		.innerJoin("User", "User.id", "SpecialTrophyOwner.userId")
-		.select([
-			"Trophy.id",
-			"Trophy.name",
-			"Trophy.model",
-			"Trophy.code",
-			"User.favoriteTrophyIds",
-			"User.hiddenTrophyIds",
-			"User.patronTier",
-		])
+		.select(["Trophy.id", "Trophy.name", "Trophy.model", "Trophy.code"])
 		.where("SpecialTrophyOwner.userId", "=", userId)
 		.execute();
 
@@ -266,32 +250,79 @@ async function findOwnedTrophies(userId: number) {
 	];
 }
 
-export async function findByOwnerUserId(userId: number) {
+/** The trophies the user owns as shown on their profile: hidden ones left out, favorites first for supporters. */
+export async function findByOwnerUserId(
+	userId: number,
+	{
+		favoriteTrophyIds,
+		hiddenTrophyIds,
+	}: { favoriteTrophyIds: number[]; hiddenTrophyIds: number[] },
+) {
 	const rows = await findOwnedTrophies(userId);
 
 	if (rows.length === 0) return [];
 
-	const { favoriteTrophyIds, hiddenTrophyIds, patronTier } = rows[0];
-	const hiddenSet = new Set(hiddenTrophyIds ?? []);
+	const { patronTier } = await db
+		.selectFrom("User")
+		.select("patronTier")
+		.where("id", "=", userId)
+		.executeTakeFirstOrThrow();
+	const hiddenSet = new Set(hiddenTrophyIds);
 
 	return sortTrophiesByFavorites({
 		favoriteTrophyIds,
-		hiddenTrophyIds,
 		patronTier,
-		trophies: rows
-			.filter((row) => !hiddenSet.has(row.id))
-			.map((row) =>
-				R.omit(row, ["favoriteTrophyIds", "hiddenTrophyIds", "patronTier"]),
-			),
-	}).trophies;
+		trophies: rows.filter((row) => !hiddenSet.has(row.id)),
+	});
 }
 
-export async function findByOwnerUserIdIncludingHidden(userId: number) {
-	const rows = await findOwnedTrophies(userId);
+/**
+ * The trophies the user created: favorites first in the order picked (supporters only), the rest
+ * by the highest tier like on the trophies page and X Power trophies last.
+ */
+export async function findByCreatorUserId(
+	userId: number,
+	favoriteTrophyIds: number[] = [],
+) {
+	const rows = await db
+		.selectFrom("Trophy")
+		.select((eb) => [
+			"Trophy.id",
+			"Trophy.name",
+			"Trophy.model",
+			"Trophy.code",
+			withRecentTournaments(eb),
+		])
+		.where("Trophy.creatorId", "=", userId)
+		.execute();
 
-	return rows.map((row) =>
-		R.omit(row, ["favoriteTrophyIds", "hiddenTrophyIds", "patronTier"]),
+	const trophies = sortByEffectiveTier(rows.map(addEffectiveTier)).map(
+		({ upcomingTournamentAt: _, ...trophy }) => trophy,
 	);
+
+	const sorted = R.sortBy(trophies, (trophy) => (trophy.code === null ? 0 : 1));
+
+	if (favoriteTrophyIds.length === 0 || sorted.length === 0) return sorted;
+
+	const { patronTier } = await db
+		.selectFrom("User")
+		.select("patronTier")
+		.where("id", "=", userId)
+		.executeTakeFirstOrThrow();
+	if (!isSupporter({ patronTier })) return sorted;
+
+	const favorites = favoriteTrophyIds.flatMap(
+		(trophyId) => sorted.find((trophy) => trophy.id === trophyId) ?? [],
+	);
+
+	return [
+		...favorites,
+		...sorted.filter((trophy) => !favorites.includes(trophy)),
+	];
+}
+
+export function findByOwnerUserIdIncludingHidden(userId: number) {
+	return findOwnedTrophies(userId);
 }
 
 export async function findById(trophyId: number) {
@@ -685,6 +716,11 @@ export async function insertTournamentOwners(
 	);
 	if (rows.length === 0) return;
 
+	const firstTrophyWinnerIds = await userIdsWithoutTrophies(
+		trx,
+		rows.map((row) => row.userId),
+	);
+
 	await trx
 		.insertInto("TrophyOwner")
 		.values(rows)
@@ -692,6 +728,8 @@ export async function insertTournamentOwners(
 			oc.columns(["tournamentId", "userId", "trophyId"]).doNothing(),
 		)
 		.execute();
+
+	await UserRepository.addTrophyWidgetIfRoom(firstTrophyWinnerIds, trx);
 }
 
 export function backfill({
@@ -754,10 +792,22 @@ export function syncSpecialTrophies() {
 			.$narrowType<{ userId: NotNull }>()
 			.execute();
 
+		const awards = XpTrophy.awards(placements);
 		const ownerIdsByCode = R.mapValues(
-			R.groupBy(XpTrophy.awards(placements), (award) => award.code),
-			(awards) => awards.map((award) => award.userId),
+			R.groupBy(awards, (award) => award.code),
+			(codeAwards) => codeAwards.map((award) => award.userId),
 		);
+		const firstTrophyWinnerIds = await userIdsWithoutTrophies(
+			trx,
+			awards.map((award) => award.userId),
+		);
+		const previousAwards = await trx
+			.selectFrom("SpecialTrophyOwner")
+			.innerJoin("Trophy", "Trophy.id", "SpecialTrophyOwner.trophyId")
+			.select(["SpecialTrophyOwner.userId", "Trophy.code"])
+			.where("Trophy.code", "like", XpTrophy.CODE_LIKE_PATTERN)
+			.$narrowType<{ code: NotNull }>()
+			.execute();
 
 		for (const trophy of trophies) {
 			await replaceSpecialTrophyOwners({
@@ -766,7 +816,61 @@ export function syncSpecialTrophies() {
 				userIds: (trophy.code ? ownerIdsByCode[trophy.code] : undefined) ?? [],
 			});
 		}
+
+		await UserRepository.addTrophyWidgetIfRoom(firstTrophyWinnerIds, trx);
+		await UserRepository.replaceTrophyWidgetTrophyIds(
+			trophyIdReplacementsByUserId(
+				XpTrophy.milestoneChanges(previousAwards, awards),
+				trophies,
+			),
+			trx,
+		);
 	});
+}
+
+function trophyIdReplacementsByUserId(
+	changes: ReturnType<typeof XpTrophy.milestoneChanges>,
+	trophies: ReadonlyArray<{ id: number; code: string | null }>,
+) {
+	const trophyIdByCode = new Map(
+		trophies.map((trophy) => [trophy.code, trophy.id]),
+	);
+	const result = new Map<number, Map<number, number>>();
+
+	for (const { userId, fromCode, toCode } of changes) {
+		const fromId = trophyIdByCode.get(fromCode);
+		const toId = trophyIdByCode.get(toCode);
+		if (fromId === undefined || toId === undefined) continue;
+
+		const replacements = result.get(userId) ?? new Map<number, number>();
+		replacements.set(fromId, toId);
+		result.set(userId, replacements);
+	}
+
+	return result;
+}
+
+async function userIdsWithoutTrophies(trx: Transaction<DB>, userIds: number[]) {
+	const uniqueUserIds = R.unique(userIds);
+	if (uniqueUserIds.length === 0) return [];
+
+	const ownerIds = new Set(
+		(
+			await trx
+				.selectFrom("TrophyOwner")
+				.select("userId")
+				.where("userId", "in", uniqueUserIds)
+				.union(
+					trx
+						.selectFrom("SpecialTrophyOwner")
+						.select("userId")
+						.where("userId", "in", uniqueUserIds),
+				)
+				.execute()
+		).map((row) => row.userId),
+	);
+
+	return uniqueUserIds.filter((userId) => !ownerIds.has(userId));
 }
 
 async function replaceSpecialTrophyOwners({
@@ -1113,9 +1217,7 @@ async function trophyTier(
 				)
 				.select("TournamentDivisionTier.tier")
 				.where("TournamentTeam.id", "=", tournamentTeamId)
-				.where(
-					sql<SqlBool>`"TournamentDivisionTier"."bracketIdx" = coalesce("TournamentTeam"."startingBracketIdx", 0)`,
-				)
+				.where(isStartingDivisionTier("TournamentTeam.startingBracketIdx"))
 				.executeTakeFirst()
 		: undefined;
 

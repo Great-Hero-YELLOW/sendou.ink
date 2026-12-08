@@ -6,6 +6,7 @@ export const TOURNAMENT = {
 	ENOUGH_TEAMS_TO_START: 2,
 	MAX_BRACKETS_PER_TOURNAMENT: 10,
 	BRACKET_NAME_MAX_LENGTH: 32,
+	MAX_MEMBERS_PER_TEAM_UPPER_LIMIT: 10,
 	PLACEMENT_MAX: 100,
 	// fallback, normally set by the user explicitly
 	RR_DEFAULT_TEAM_COUNT_PER_GROUP: 4,
@@ -18,6 +19,12 @@ export const TOURNAMENT = {
 		1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
 	],
 	MAX_SAVED_COUNT: 20,
+	/** Most teams, real ones included, a test tournament can be filled up to with fake teams. */
+	FAKE_TEAMS_MAX_TOTAL_TEAMS: 256,
+	/** Size of the fixed fake player pool (`User.isFakePlayer`), enough for the max teams of four. */
+	FAKE_PLAYER_POOL_SIZE: 1024,
+	/** How many fake teams the add form suggests, at most. */
+	FAKE_TEAMS_DEFAULT_COUNT: 8,
 	/** How many days after a tournament ends VOD links are shown on the bracket */
 	VOD_VISIBILITY_DAYS: 7,
 	/** How long before the start regular check-in opens, closing when the tournament starts */
@@ -60,7 +67,11 @@ export const TEAM_PICK_POOLS = ["SENDOUQ", "ALL", "CUSTOM"] as const;
 
 export type TeamPickPool = (typeof TEAM_PICK_POOLS)[number];
 
-export const TOURNAMENT_STAFF_ROLES = ["ORGANIZER", "STREAMER"] as const;
+export const TOURNAMENT_STAFF_ROLES = [
+	"ORGANIZER",
+	"STREAMER",
+	"POOL_CAPTAIN",
+] as const;
 
 export type TournamentStaffRole = (typeof TOURNAMENT_STAFF_ROLES)[number];
 
@@ -75,6 +86,7 @@ export const TOURNAMENT_AUDIT_LOG_TYPES = [
 	"TEAM_DROP_OUT_UNDONE",
 	"UPDATE_IN_GAME_NAME",
 	"UPDATE_TOURNAMENT_NAME",
+	"MATCH_STATION_CHANGED",
 ] as const;
 
 export type TournamentAuditLogType =

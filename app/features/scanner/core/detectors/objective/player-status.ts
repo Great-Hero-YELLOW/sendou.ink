@@ -13,18 +13,26 @@
  * an octoling's dome alike. The previous read's fit holds unless the best
  * beats it clearly. Camera badges only prove a broadcast (`cast`): a white
  * backdrop under a POV strip fakes them now and then, so they never place it.
+ * A cast's triangle under one left icon tells whose camera it is (`spectated`).
  *
  * State reads off the apex core alone, which the wash and the X cover whole:
  * saturated ink of any hue = alive; pale = special ready (the wash pulses from
  * lilac or pink to near-white, but never saturates or greys); else splatted
  * (the dark plate under grey X strokes, or a blown-out backdrop through it).
  * A pale apex over a body still in team ink on both sides is a weapon render
- * (Painbrush's head), not the wash, which pales the whole icon.
+ * (Painbrush's head), not the wash, which pales the whole icon. Those are not
+ * cuts but soft evidence: each slot reports how alive, ready and splatted it
+ * looks, a fraction near its threshold leaving the call open, and the match
+ * builder decides every player's states over the whole game at once
+ * (core/status-decode.ts), where what the game allows settles a frame alone
+ * can't.
  */
 import { CANONICAL_WIDTH } from "../../canonical";
-import type { Mat } from "../../cv";
-import { copyRoi, type Roi } from "../../image";
-import type { DetectedEvent } from "../types";
+import * as Decisions from "../../decisions";
+import * as FieldScores from "../../field-scores";
+import { cropRoi, type Image, type Roi } from "../../image";
+import type { InkRgb } from "../../ink-color";
+import type { EventKind, EventOf } from "../types";
 import {
 	STATUS_ALIVE_MIN_INK,
 	STATUS_APEX_RISE,
@@ -40,22 +48,42 @@ import {
 	STATUS_FIT_ROW_STEP,
 	STATUS_GAP_WEIGHT,
 	STATUS_GREY_MAX_SATURATION,
+	STATUS_GREY_SOFTNESS,
 	STATUS_ICON_CENTER_Y,
 	STATUS_INK_MIN_SATURATION,
 	STATUS_INK_MIN_VALUE,
+	STATUS_INK_SOFTNESS,
 	STATUS_INNER_CENTER_RANGES,
 	STATUS_PALE_MIN_VALUE,
+	STATUS_PALE_SOFTNESS,
 	STATUS_PITCH_RANGE,
 	STATUS_READY_MAX_GREY,
 	STATUS_READY_MIN_PALE,
 	STATUS_REFERENCE_PITCH,
+	STATUS_SPECTATED_APEX_DY,
+	STATUS_SPECTATED_BAND,
+	STATUS_SPECTATED_BASE_DY,
+	STATUS_SPECTATED_HALF_BASE,
+	STATUS_SPECTATED_INK_MAX_HUE_DIST,
+	STATUS_SPECTATED_INK_MIN_SATURATION,
+	STATUS_SPECTATED_INK_MIN_VALUE,
+	STATUS_SPECTATED_MIN_SCORE,
+	STATUS_SPECTATED_SCALES,
+	STATUS_SPECTATED_SEARCH_DOWN,
+	STATUS_SPECTATED_SEARCH_UP,
+	STATUS_SPECTATED_UNPROVEN_MIN_SCORE,
+	STATUS_SPECTATED_WHITE_MAX_SPREAD,
+	STATUS_SPECTATED_WHITE_MIN_VALUE,
 	STATUS_STICKY_SCORE_RATIO,
+	STATUS_TEAM_HUE_MIN_SAMPLES,
+	STATUS_TEAM_HUE_REFINE_DIST,
 	STATUS_TEAM_HUE_ROIS,
 	STATUS_TEAM_MAX_HUE_DIST,
 	STATUS_TEAM_WEIGHT,
 	STATUS_VACANT_BODY,
 	STATUS_VACANT_MAX_GREY,
 	STATUS_VACANT_MIN_DARK,
+	STATUS_WASH_BODY_INK_SOFTNESS,
 	STATUS_WASH_BODY_SIDE,
 	STATUS_WASH_MAX_BODY_INK,
 	STATUS_WHITE_MAX_SPREAD,
@@ -64,6 +92,17 @@ import {
 
 export const PLAYER_STATUS_EVENT_TYPE = "PlayerStatus";
 
+/** Every read is kept: the builder decodes the series, a read's neighbours its evidence. */
+export const PLAYER_STATUS_EVENT: EventKind<
+	typeof PLAYER_STATUS_EVENT_TYPE,
+	PlayerStatusData
+> = {
+	type: PLAYER_STATUS_EVENT_TYPE,
+	keep: "every",
+};
+
+export type PlayerStatusEvent = EventOf<typeof PLAYER_STATUS_EVENT>;
+
 const BADGE_ROWS = [
 	STATUS_DPAD_PROBES_NARROW_RIGHT,
 	STATUS_DPAD_PROBES_NARROW_LEFT,
@@ -71,6 +110,9 @@ const BADGE_ROWS = [
 ];
 
 const PREFIX_FIELDS = 5;
+
+/** The left strip's inner slot, whose spectated triangle the counter plate hides. */
+const PLATE_SLOT = 3;
 
 const PITCH_GEOMETRY: PitchGeometry[] = (() => {
 	const geometries: PitchGeometry[] = [];
@@ -120,6 +162,9 @@ const PITCH_GEOMETRY: PitchGeometry[] = (() => {
 	return geometries;
 })();
 
+/** The spectated triangle at each searched scale. */
+const TRIANGLE_GEOMETRY = STATUS_SPECTATED_SCALES.map(triangleGeometry);
+
 /** Hue of every 5-bit-per-channel color (at its cell's center), for the per-pixel team test. */
 const HUE_TABLE = (() => {
 	const table = new Uint16Array(1 << 15);
@@ -158,17 +203,37 @@ const ROW_BASE = (() => {
 	return bases;
 })();
 
+/** Decimals the evidence is stored at, as field scores are (field-scores.ts). */
+const EVIDENCE_DECIMALS = 4;
+
 export type PlayerStatusFlags = [boolean, boolean, boolean, boolean];
+
+/** How much a slot's icon looks alive, special-ready and splatted; the three sum to 1. */
+export type SlotEvidence = [alive: number, ready: number, dead: number];
+
+export type SlotState = "alive" | "ready" | "dead";
+
+/** One side's four slots left-to-right. */
+type SideEvidence = [SlotEvidence, SlotEvidence, SlotEvidence, SlotEvidence];
 
 export interface PlayerStatusData {
 	/** match timer seconds, same as the paired Objective event's */
 	time: number | null;
-	/** special held per slot, [left team, right team], slots left-to-right */
-	special: [PlayerStatusFlags, PlayerStatusFlags];
-	/** splatted per slot, same arrangement */
-	dead: [PlayerStatusFlags, PlayerStatusFlags];
+	/** per slot, [left team, right team] */
+	slots: [SideEvidence, SideEvidence];
 	/** true when camera badges proved a cast; never false since badge absence proves nothing */
 	cast: true | null;
+	/** each team's ink hue (degrees) off its icons, `null` with too few in ink (e.g. all splatted) */
+	teamHue: [number | null, number | null];
+	/** each team's ink color off the same pixels as its hue (per-channel median), `null` along with it */
+	teamInk: [InkRgb | null, InkRgb | null];
+	/**
+	 * the slot the spectator camera is on, off the triangle a cast draws under
+	 * its icon (strip seating, sides as read); null when none shows (POV
+	 * footage, the overhead map view, hidden badges). Absent on reads stored
+	 * before it was read
+	 */
+	spectated?: { side: 0 | 1; slot: number } | null;
 }
 
 /** One side's fitted strip: slot centers left-to-right at `pitch` from the inner icon. */
@@ -181,22 +246,34 @@ interface StripSideFit {
 export type StripFit = [StripSideFit, StripSideFit];
 
 /**
- * Timeline content guard: reads merge only while every slot state matches.
- * `time` (ticks every second) is not compared.
+ * A state known only as a flag (a minimap card's cross-out or camo, a CSV
+ * cell) as evidence: one confident read of it.
  */
-export function samePlayerStatusData(a: unknown, b: unknown): boolean {
-	const da = a as PlayerStatusData;
-	const db = b as PlayerStatusData;
-	for (const side of [0, 1] as const) {
-		for (let slot = 0; slot < 4; slot++) {
-			if (da.special[side][slot] !== db.special[side][slot]) return false;
-			if (da.dead[side][slot] !== db.dead[side][slot]) return false;
-		}
-	}
-	return true;
+export const FLAGGED_STATE_EVIDENCE: Readonly<Record<SlotState, SlotEvidence>> =
+	{
+		alive: [0.9, 0.05, 0.05],
+		ready: [0.05, 0.9, 0.05],
+		dead: [0.05, 0.05, 0.9],
+	};
+
+/** The state a slot's evidence favors on its own. */
+export function slotStateOf(evidence: SlotEvidence): SlotState {
+	const [alive, ready, dead] = evidence;
+	if (alive >= ready && alive >= dead) return "alive";
+	return ready >= dead ? "ready" : "dead";
 }
 
-type SlotState = "alive" | "ready" | "dead" | "vacant";
+/** One read's slots as flags, each slot in the state its own evidence favors. */
+export function statusFlagsOf(data: PlayerStatusData): {
+	special: [PlayerStatusFlags, PlayerStatusFlags];
+	dead: [PlayerStatusFlags, PlayerStatusFlags];
+} {
+	const flags = (state: SlotState) =>
+		data.slots.map((side) =>
+			side.map((evidence) => slotStateOf(evidence) === state),
+		) as [PlayerStatusFlags, PlayerStatusFlags];
+	return { special: flags("ready"), dead: flags("dead") };
+}
 
 /**
  * Parse the icon strip of a frame the objective gate anchored; emitted only
@@ -205,11 +282,11 @@ type SlotState = "alive" | "ready" | "dead" | "vacant";
  * `prevFit` (the previous read's, when recent) holds unless clearly beaten.
  */
 export function parsePlayerStatus(
-	frame: Mat,
+	frame: Image,
 	t: number,
 	time: number | null,
 	prevFit?: StripFit,
-): { event: DetectedEvent<PlayerStatusData>; fit: StripFit } {
+): { event: PlayerStatusEvent; fit: StripFit } {
 	const band = readBand(frame);
 	const fit = [0, 1].map((side) =>
 		fitSide(band, side as 0 | 1, prevFit?.[side]),
@@ -218,27 +295,38 @@ export function parsePlayerStatus(
 		sideFit.centers.map((cx) => readSlot(band, cx, sideFit.pitch)),
 	);
 	const cast = BADGE_ROWS.some((probes) => badgesVisible(frame, probes));
+	const spectated = readSpectated(frame, fit[0], band.teamHues[0], cast);
 
 	return {
 		event: {
 			type: PLAYER_STATUS_EVENT_TYPE,
 			t,
-			confidence:
-				reads.flat().reduce((sum, read) => sum + read.confidence, 0) / 8,
+			scores: FieldScores.of(
+				Object.fromEntries(
+					reads.flatMap((side, sideIndex) =>
+						side.map((read, slot) => [
+							`slots.${sideIndex}.${slot}`,
+							Math.max(...read.evidence),
+						]),
+					),
+				),
+			),
 			data: {
 				time,
-				special: reads.map((side) =>
-					side.map((read) => read.state === "ready"),
-				) as PlayerStatusData["special"],
-				dead: reads.map((side) =>
-					side.map((read) => read.state === "dead"),
-				) as PlayerStatusData["dead"],
+				slots: reads.map((side) =>
+					side.map((read) => read.evidence),
+				) as PlayerStatusData["slots"],
 				cast: cast ? true : null,
+				teamHue: [band.teamHues[0].hue, band.teamHues[1].hue],
+				teamInk: [band.teamHues[0].ink, band.teamHues[1].ink],
+				spectated:
+					spectated.slot === null ? null : { side: 0, slot: spectated.slot },
 			},
 			debug: {
 				pitches: fit.map((sideFit) => sideFit.pitch),
 				centers: fit.map((sideFit) => sideFit.centers),
 				apex: reads.flat().map((read) => read.fractions),
+				spectated: spectated.scores,
 			},
 		},
 		fit,
@@ -256,6 +344,16 @@ interface Band {
 	pixels: Uint8Array;
 	channels: number;
 	prefix: Int32Array;
+	teamHues: [TeamInkHue, TeamInkHue];
+}
+
+interface TeamInkHue {
+	/** modal 10° bin's center, what the fit tests team ink against */
+	bin: number;
+	/** mean hue of the ink around the modal bin */
+	hue: number | null;
+	/** per-channel median of the ink around the modal bin, which tells pairs of about the same hue apart */
+	ink: InkRgb | null;
 }
 
 /**
@@ -276,15 +374,14 @@ interface PitchGeometry {
 	state: number[];
 }
 
-function readBand(frame: Mat): Band {
-	const crop = copyRoi(frame, STATUS_BAND);
+function readBand(frame: Image): Band {
+	const crop = cropRoi(frame, STATUS_BAND);
 	const pixels = new Uint8Array(crop.data);
-	const channels = crop.channels();
-	crop.delete();
+	const channels = crop.channels;
 	const width = STATUS_BAND.w;
 	const teamHues = [0, 1].map((side) =>
-		modalInkHue(pixels, channels, side as 0 | 1),
-	);
+		teamInkHue(pixels, channels, side as 0 | 1),
+	) as [TeamInkHue, TeamInkHue];
 	const stride = (width + 1) * PREFIX_FIELDS;
 	const prefix = new Int32Array(stride * FIT_ROWS);
 	const midline = CANONICAL_WIDTH / 2 - STATUS_BAND.x;
@@ -310,19 +407,29 @@ function readBand(frame: Mat): Band {
 				(ink &&
 				hueDistance(
 					HUE_TABLE[((red >> 3) << 10) | ((green >> 3) << 5) | (blue >> 3)]!,
-					teamHues[x < midline ? 0 : 1]!,
+					teamHues[x < midline ? 0 : 1].bin,
 				) <= STATUS_TEAM_MAX_HUE_DIST
 					? 1
 					: 0);
 		}
 	}
-	return { width, pixels, channels, prefix };
+	return { width, pixels, channels, prefix, teamHues };
 }
 
-/** Modal 10° hue bin of the side's ink pixels: the team's, as icons fill most of the strip. */
-function modalInkHue(pixels: Uint8Array, channels: number, side: 0 | 1) {
+/**
+ * The side's team ink off its ink pixels' hues, as icons fill most of the
+ * strip: the modal 10° bin, refined to the mean offset of the hues within
+ * STATUS_TEAM_HUE_REFINE_DIST of it.
+ */
+function teamInkHue(
+	pixels: Uint8Array,
+	channels: number,
+	side: 0 | 1,
+): TeamInkHue {
 	const { x: bandX, y: bandY, w: width } = STATUS_BAND;
 	const sample = STATUS_TEAM_HUE_ROIS[side];
+	const hues: number[] = [];
+	const inkPixels: number[] = [];
 	const histogram = new Array<number>(36).fill(0);
 	for (let y = sample.y; y < sample.y + sample.h; y += 2) {
 		for (let x = sample.x; x < sample.x + sample.w; x += 2) {
@@ -331,7 +438,10 @@ function modalInkHue(pixels: Uint8Array, channels: number, side: 0 | 1) {
 			const green = pixels[i + 1]!;
 			const blue = pixels[i + 2]!;
 			if (isInk(red, green, blue)) {
-				histogram[Math.min(35, Math.floor(hueOf(red, green, blue) / 10))]! += 1;
+				const hue = hueOf(red, green, blue);
+				hues.push(hue);
+				inkPixels.push(i);
+				histogram[Math.min(35, Math.floor(hue / 10))]! += 1;
 			}
 		}
 	}
@@ -339,7 +449,29 @@ function modalInkHue(pixels: Uint8Array, channels: number, side: 0 | 1) {
 	for (let bin = 1; bin < 36; bin++) {
 		if (histogram[bin]! > histogram[best]!) best = bin;
 	}
-	return best * 10 + 5;
+	const bin = best * 10 + 5;
+
+	let offsetSum = 0;
+	let count = 0;
+	const channelCounts = [0, 1, 2].map(() => new Uint32Array(256));
+	for (let index = 0; index < hues.length; index++) {
+		const offset = ((hues[index]! - bin + 540) % 360) - 180;
+		if (Math.abs(offset) > STATUS_TEAM_HUE_REFINE_DIST) continue;
+		offsetSum += offset;
+		count++;
+		for (let channel = 0; channel < 3; channel++) {
+			channelCounts[channel]![pixels[inkPixels[index]! + channel]!]! += 1;
+		}
+	}
+
+	if (count < STATUS_TEAM_HUE_MIN_SAMPLES) return { bin, hue: null, ink: null };
+
+	const [r, g, b] = channelCounts.map((counts) => countsMedian(counts, count));
+	return {
+		bin,
+		hue: (bin + offsetSum / count + 360) % 360,
+		ink: { r: r!, g: g!, b: b! },
+	};
 }
 
 /**
@@ -524,16 +656,18 @@ function contrast(a: SegmentStats, b: SegmentStats): number {
 }
 
 /**
- * State from the apex core's ink / pale / grey fractions; confidence scales
- * with the deciding fraction (1 at twice its threshold).
+ * Evidence from the apex core's ink / pale / grey fractions, each a logistic
+ * of its distance to the threshold that used to cut it: ink makes the icon
+ * alive; else pale without grey makes it ready, unless the body around it
+ * stays inked (then alive); what is left is splatted. An empty seat shows
+ * neither wash nor X: one confident read of alive, as a flag would be.
  */
 function readSlot(
 	band: Band,
 	cx: number,
 	pitch: number,
 ): {
-	state: SlotState;
-	confidence: number;
+	evidence: SlotEvidence;
 	fractions: [number, number, number];
 } {
 	const { state: rows } = PITCH_GEOMETRY[pitch - STATUS_PITCH_RANGE[0]]!;
@@ -569,37 +703,44 @@ function readSlot(
 		grey / count,
 	];
 	const [inkShare, paleShare, greyShare] = fractions;
-	if (inkShare >= STATUS_ALIVE_MIN_INK) {
-		return {
-			state: "alive",
-			confidence: Math.min(1, inkShare / (2 * STATUS_ALIVE_MIN_INK)),
-			fractions,
-		};
+	const inked = logistic(inkShare - STATUS_ALIVE_MIN_INK, STATUS_INK_SOFTNESS);
+	const washed = Math.min(
+		logistic(paleShare - STATUS_READY_MIN_PALE, STATUS_PALE_SOFTNESS),
+		logistic(STATUS_READY_MAX_GREY - greyShare, STATUS_GREY_SOFTNESS),
+	);
+	if (inked < 0.5 && washed < 0.5 && isVacant(band, cx, pitch)) {
+		return { evidence: FLAGGED_STATE_EVIDENCE.alive, fractions };
 	}
-	if (
-		paleShare >= STATUS_READY_MIN_PALE &&
-		greyShare <= STATUS_READY_MAX_GREY
-	) {
-		return {
-			state: bodyStaysInked(band, cx, pitch) ? "alive" : "ready",
-			confidence: Math.min(1, paleShare / (2 * STATUS_READY_MIN_PALE)),
-			fractions,
-		};
-	}
+	const rendered = logistic(
+		bodySideInk(band, cx, pitch) - STATUS_WASH_MAX_BODY_INK,
+		STATUS_WASH_BODY_INK_SOFTNESS,
+	);
 	return {
-		state: isVacant(band, cx, pitch) ? "vacant" : "dead",
-		confidence: Math.min(1, greyShare / (2 * STATUS_READY_MAX_GREY)),
+		evidence: [
+			inked + (1 - inked) * washed * rendered,
+			(1 - inked) * washed * (1 - rendered),
+			(1 - inked) * (1 - washed),
+		].map(
+			(share) =>
+				Math.round(share * 10 ** EVIDENCE_DECIMALS) / 10 ** EVIDENCE_DECIMALS,
+		) as SlotEvidence,
 		fractions,
 	};
 }
 
+/** 0.5 at `margin` 0, nearing 1 (0) as it grows (falls) by several `softness`. */
+function logistic(margin: number, softness: number): number {
+	return 1 / (1 + Math.exp(-margin / softness));
+}
+
 /**
- * Both body sides still in team ink: the pale apex is a weapon render over it
- * (Painbrush's head), not the wash, which pales the whole icon.
+ * Team ink share of the less inked body side: with both sides inked a pale
+ * apex is a weapon render over it (Painbrush's head), not the wash, which
+ * pales the whole icon.
  */
-function bodyStaysInked(band: Band, cx: number, pitch: number): boolean {
+function bodySideInk(band: Band, cx: number, pitch: number): number {
 	const scale = pitch / STATUS_REFERENCE_PITCH;
-	return [-1, 1].every((direction) => {
+	const shares = [-1, 1].map((direction) => {
 		let ink = 0;
 		let count = 0;
 		for (
@@ -623,8 +764,9 @@ function bodyStaysInked(band: Band, cx: number, pitch: number): boolean {
 				count++;
 			}
 		}
-		return ink / count >= STATUS_WASH_MAX_BODY_INK;
+		return ink / count;
 	});
+	return Math.min(...shares);
 }
 
 /**
@@ -660,8 +802,16 @@ function isVacant(band: Band, cx: number, pitch: number): boolean {
 		}
 	}
 	return (
-		dark / count >= STATUS_VACANT_MIN_DARK &&
-		grey / count < STATUS_VACANT_MAX_GREY
+		Decisions.atLeast(
+			"objective/player-status:STATUS_VACANT_MIN_DARK",
+			dark / count,
+			STATUS_VACANT_MIN_DARK,
+		) &&
+		Decisions.below(
+			"objective/player-status:STATUS_VACANT_MAX_GREY",
+			grey / count,
+			STATUS_VACANT_MAX_GREY,
+		)
 	);
 }
 
@@ -699,12 +849,253 @@ function hueDistance(a: number, b: number): number {
 	return d > 180 ? 360 - d : d;
 }
 
+function countsMedian(counts: Uint32Array, total: number): number {
+	let seen = 0;
+	for (let value = 0; value < counts.length; value++) {
+		seen += counts[value]!;
+		if (seen > total / 2) return value;
+	}
+	return counts.length - 1;
+}
+
+/**
+ * The left strip's slot the spectator camera is on, off the triangle under
+ * its icon: the outer three slots' best scoring one, when it reaches
+ * STATUS_SPECTATED_MIN_SCORE (the stricter
+ * STATUS_SPECTATED_UNPROVEN_MIN_SCORE where the badges did not prove a cast: a
+ * 1v1 lobby's empty right seats draw none, and a busy backdrop hides them now
+ * and then). The inner slot's triangle hides behind the counter plate hanging
+ * under it (white text on team ink, which only fakes one), so with no
+ * triangle showing while the badges prove the spectator HUD the camera is on
+ * the inner slot. Each slot searches its stretch of the
+ * strip (halfway to its neighbors) at every triangle scale and bob offset,
+ * coarse then fine around the best: a fit can sit a center off by 25px or
+ * take the wrong pitch, which moves the triangle as much. A triangle scores
+ * the outline's white share (its least white edge, less the fill's: white
+ * text over team ink is white inside and out) capped by the fill's team-ink
+ * share.
+ */
+function readSpectated(
+	frame: Image,
+	sideFit: StripSideFit,
+	team: TeamInkHue,
+	cast: boolean,
+): { slot: number | null; scores: number[] } {
+	const masks = spectatedMasks(frame, team.hue ?? team.bin);
+	const { centers, pitch } = sideFit;
+	const { x: bandX, w: bandW } = STATUS_SPECTATED_BAND;
+	const scores = centers.slice(0, PLATE_SLOT).map((cx, slot) => {
+		const from = Math.ceil(
+			slot === 0 ? cx - pitch / 2 : (centers[slot - 1]! + cx) / 2,
+		);
+		const to = Math.floor((cx + centers[slot + 1]!) / 2);
+		let best = { score: 0, x: cx, apex: 0, geometry: TRIANGLE_GEOMETRY[0]! };
+		for (const geometry of TRIANGLE_GEOMETRY) {
+			const xFrom = Math.max(from, bandX + geometry.reach);
+			const xTo = Math.min(to, bandX + bandW - 1 - geometry.reach);
+			for (let x = xFrom; x <= xTo; x += 2) {
+				for (
+					let apex = geometry.apex - STATUS_SPECTATED_SEARCH_UP;
+					apex <= geometry.apex + STATUS_SPECTATED_SEARCH_DOWN;
+					apex += 2
+				) {
+					const score = triangleScore(masks, geometry, x, apex, best.score);
+					if (score > best.score) best = { score, x, apex, geometry };
+				}
+			}
+		}
+		const coarse = best;
+		if (coarse.score === 0) return 0;
+		for (let x = coarse.x - 1; x <= coarse.x + 1; x++) {
+			for (let apex = coarse.apex - 1; apex <= coarse.apex + 1; apex++) {
+				const score = triangleScore(
+					masks,
+					coarse.geometry,
+					x,
+					apex,
+					best.score,
+				);
+				if (score > best.score) best = { ...coarse, score, x, apex };
+			}
+		}
+		return (
+			Math.round(best.score * 10 ** EVIDENCE_DECIMALS) / 10 ** EVIDENCE_DECIMALS
+		);
+	});
+	const bestSlot = scores.indexOf(Math.max(...scores));
+	const found = cast
+		? Decisions.atLeast(
+				"objective/player-status:STATUS_SPECTATED_MIN_SCORE",
+				scores[bestSlot]!,
+				STATUS_SPECTATED_MIN_SCORE,
+			)
+		: Decisions.atLeast(
+				"objective/player-status:STATUS_SPECTATED_UNPROVEN_MIN_SCORE",
+				scores[bestSlot]!,
+				STATUS_SPECTATED_UNPROVEN_MIN_SCORE,
+			);
+	if (found) {
+		return { slot: bestSlot, scores };
+	}
+	return { slot: cast ? PLATE_SLOT : null, scores };
+}
+
+interface TriangleGeometry {
+	/** the apex's row at rest (no bob) */
+	apex: number;
+	/** px either side of the center the segments reach */
+	reach: number;
+	/** row, x0, x1 per segment */
+	fill: Int16Array;
+	/** row, x0, x1, edge (left flank, right flank, base) per segment */
+	outline: Int16Array;
+	fillCount: number;
+	outlineCounts: number[];
+}
+
+/** Per-row prefix counts of the band's white and team-ink pixels (row stride `w + 1`). */
+interface SpectatedMasks {
+	white: Int32Array;
+	ink: Int32Array;
+}
+
+function spectatedMasks(frame: Image, teamHue: number): SpectatedMasks {
+	const { w, h } = STATUS_SPECTATED_BAND;
+	const crop = cropRoi(frame, STATUS_SPECTATED_BAND);
+	const { data, channels } = crop;
+	const white = new Int32Array((w + 1) * h);
+	const ink = new Int32Array((w + 1) * h);
+	for (let y = 0; y < h; y++) {
+		for (let x = 0; x < w; x++) {
+			const i = (y * w + x) * channels;
+			const red = data[i]!;
+			const green = data[i + 1]!;
+			const blue = data[i + 2]!;
+			const value = maxOf(red, green, blue);
+			const spread = value - minOf(red, green, blue);
+			const o = y * (w + 1) + x;
+			white[o + 1] =
+				white[o]! +
+				(value >= STATUS_SPECTATED_WHITE_MIN_VALUE &&
+				spread <= STATUS_SPECTATED_WHITE_MAX_SPREAD * value
+					? 1
+					: 0);
+			ink[o + 1] =
+				ink[o]! +
+				(value >= STATUS_SPECTATED_INK_MIN_VALUE &&
+				spread >= STATUS_SPECTATED_INK_MIN_SATURATION * value &&
+				hueDistance(
+					HUE_TABLE[((red >> 3) << 10) | ((green >> 3) << 5) | (blue >> 3)]!,
+					teamHue,
+				) <= STATUS_SPECTATED_INK_MAX_HUE_DIST
+					? 1
+					: 0);
+		}
+	}
+	return { white, ink };
+}
+
+/**
+ * One triangle hypothesis (a scale's geometry, center x, apex row) off its
+ * row segments' prefix counts; 0 when its fill's ink share cannot beat
+ * `toBeat`, which is all the score could reach.
+ */
+function triangleScore(
+	masks: SpectatedMasks,
+	geometry: TriangleGeometry,
+	cx: number,
+	apex: number,
+	toBeat: number,
+): number {
+	const stride = STATUS_SPECTATED_BAND.w + 1;
+	const origin =
+		(apex - STATUS_SPECTATED_BAND.y) * stride + cx - STATUS_SPECTATED_BAND.x;
+	const { white, ink } = masks;
+	const { fill, outline } = geometry;
+	let fillWhite = 0;
+	let fillInk = 0;
+	for (let i = 0; i < fill.length; i += 3) {
+		const row = origin + fill[i]! * stride;
+		const a = row + fill[i + 1]!;
+		const b = row + fill[i + 2]! + 1;
+		fillWhite += white[b]! - white[a]!;
+		fillInk += ink[b]! - ink[a]!;
+	}
+	const inkShare = fillInk / geometry.fillCount;
+	if (inkShare <= toBeat) return 0;
+	const outlineWhite = [0, 0, 0];
+	for (let i = 0; i < outline.length; i += 4) {
+		const row = origin + outline[i]! * stride;
+		outlineWhite[outline[i + 3]!]! +=
+			white[row + outline[i + 2]! + 1]! - white[row + outline[i + 1]!]!;
+	}
+	const outlineShare = Math.min(
+		...outlineWhite.map((count, edge) => count / geometry.outlineCounts[edge]!),
+	);
+	return Math.max(
+		0,
+		Math.min(outlineShare - fillWhite / geometry.fillCount, inkShare),
+	);
+}
+
+/**
+ * A triangle at one scale as row segments about its apex (row offsets from
+ * the apex row, x offsets from the center, inclusive): each flank's outline
+ * is the px within 1px (square to it) of the flank, the base's the rows
+ * within 1px of it, the fill what lies 3px or more inside.
+ */
+function triangleGeometry(scale: number): TriangleGeometry {
+	const height = (STATUS_SPECTATED_BASE_DY - STATUS_SPECTATED_APEX_DY) * scale;
+	const slope = (STATUS_SPECTATED_HALF_BASE * scale) / height;
+	// horizontal run of 1px measured square to a flank
+	const margin = Math.hypot(1, slope);
+	const fill: number[] = [];
+	const outline: number[] = [];
+	const outlineCounts = [0, 0, 0];
+	let fillCount = 0;
+	let reach = 0;
+	const add = (row: number, from: number, to: number, edge: number | null) => {
+		const x0 = Math.ceil(from);
+		const x1 = Math.floor(to);
+		if (x1 < x0) return;
+		reach = Math.max(reach, -x0, x1 + 1);
+		if (edge === null) {
+			fill.push(row, x0, x1);
+			fillCount += x1 - x0 + 1;
+		} else {
+			outline.push(row, x0, x1, edge);
+			outlineCounts[edge]! += x1 - x0 + 1;
+		}
+	};
+	for (let row = -2; row <= Math.ceil(height + 2); row++) {
+		const halfWidth = row * slope;
+		const belowBase = row - height;
+		if (Math.abs(belowBase) <= 1) {
+			add(row, -halfWidth - margin, halfWidth + margin, 2);
+		} else if (belowBase < -1) {
+			add(row, -halfWidth - margin, Math.min(-halfWidth + margin, 0), 0);
+			add(row, Math.max(halfWidth - margin, 1), halfWidth + margin, 1);
+			if (belowBase <= -3) {
+				add(row, -halfWidth + 3 * margin, halfWidth - 3 * margin, null);
+			}
+		}
+	}
+	return {
+		apex: Math.round(STATUS_ICON_CENTER_Y + STATUS_SPECTATED_APEX_DY * scale),
+		reach,
+		fill: Int16Array.from(fill),
+		outline: Int16Array.from(outline),
+		fillCount,
+		outlineCounts,
+	};
+}
+
 /** All four badge probes reading white = that casted spectator arrangement. */
-function badgesVisible(frame: Mat, probes: readonly Roi[]): boolean {
+function badgesVisible(frame: Image, probes: readonly Roi[]): boolean {
 	return probes.every((roi) => {
-		const crop = copyRoi(frame, roi);
+		const crop = cropRoi(frame, roi);
 		const { data } = crop;
-		const channels = crop.channels();
+		const channels = crop.channels;
 		let white = 0;
 		let count = 0;
 		for (let i = 0; i < data.length; i += channels) {
@@ -718,7 +1109,10 @@ function badgesVisible(frame: Mat, probes: readonly Roi[]): boolean {
 			}
 			count++;
 		}
-		crop.delete();
-		return white / count >= STATUS_CAST_MIN_DPAD_WHITE;
+		return Decisions.atLeast(
+			"objective/player-status:STATUS_CAST_MIN_DPAD_WHITE",
+			white / count,
+			STATUS_CAST_MIN_DPAD_WHITE,
+		);
 	});
 }

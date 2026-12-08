@@ -8,6 +8,10 @@
  * path a VoD scan runs, fed from a stream instead of a file.
  */
 import { useSyncExternalStore } from "react";
+import {
+	type AudioPassthrough,
+	startAudioPassthrough,
+} from "../capture/audio-passthrough";
 import { ClipRingBuffer, supportsRingBuffer } from "../capture/ring-buffer";
 import {
 	audioInputFor,
@@ -20,24 +24,25 @@ import {
 	startSampler,
 } from "../capture/sampler";
 import { deleteStaleVodMusicFiles } from "../capture/vod-music";
+import { castMomentWindows, type MomentWindow } from "../core/clips/moments";
 import {
 	type ClipWindow,
 	MAX_CLIP_SECONDS,
-	povDeathTimes,
 	STREAK_MAX_GAP_S,
 	scoreWindows,
+	streakGame,
 	windowClosed,
 } from "../core/clips/scoring";
-import {
-	MAP_START_EVENT_TYPE,
-	type MapStartData,
-} from "../core/detectors/map-start/index";
+import { MAP_START_EVENT_TYPE } from "../core/detectors/map-start/index";
+import { MINIMAP_DETECTOR_ID } from "../core/detectors/minimap/index";
 import { OBJECTIVE_EVENT_TYPE } from "../core/detectors/objective/index";
-import { SCOREBOARD_EVENT_TYPES } from "../core/detectors/registry";
-import type { DetectedEvent } from "../core/detectors/types";
+import { type DetectedEvent, isScoreboardEvent } from "../core/events";
 import type { ScannerMatch } from "../core/scanner-match";
-import { TimelineBuilder } from "../core/timeline/index";
-import { publishCaptureStatus } from "../scanner-activity";
+import { bringsFrame } from "../core/timeline/index";
+import {
+	type BroadcastTarget,
+	publishCaptureStatus,
+} from "../scanner-activity";
 import {
 	deleteClip,
 	requestPersistentStorage,
@@ -46,17 +51,18 @@ import {
 } from "../store/clips";
 import { saveEvent, trimEvents } from "../store/events";
 import { AnalyzerClient } from "../worker/client";
+import * as BroadcastLink from "./broadcast-link";
 import { getClips, refreshClips } from "./clips-feed";
 import { describeError } from "./errors";
 import {
 	currentSession,
-	findSession,
 	getFeed,
 	newestSessionKey,
 	refreshFeed,
+	sessionClips,
 	subscribeFeed,
 } from "./events-feed";
-import { type FixtureData, saveFrame } from "./fixture-export";
+import { saveFrame } from "./fixture-export";
 import {
 	matchContaining,
 	retryDueMatches,
@@ -64,7 +70,12 @@ import {
 	unsentMatches,
 	unsentScoreboardMatches,
 } from "./sendou-ingest";
-import { audioDeviceIdOf, readSettings } from "./settings";
+import {
+	audioDeviceIdOf,
+	canPlaySourceAudio,
+	readSettings,
+	subscribeSettings,
+} from "./settings";
 import { sendLive, uploadEnabled } from "./upload";
 import { deleteClosedVisitsVodClips } from "./visit";
 
@@ -154,15 +165,21 @@ let releaseCaptureLock: (() => void) | null = null;
 let captureEnding: Promise<void> = Promise.resolve();
 let clipStoreSettled = false;
 let unsubscribeFeed: (() => void) | null = null;
-let timeline = new TimelineBuilder();
-const storedIds = new WeakMap<DetectedEvent, number>();
+/** the capture's audio track the "Play source audio" setting plays; null when its audio is the desktop's or there is none */
+let passthroughTrack: MediaStreamTrack | null = null;
+let passthrough: AudioPassthrough | null = null;
+let unsubscribeSettings: (() => void) | null = null;
+/**
+ * The stored event's id per slot (`key`) of the worker's timeline, as of the
+ * slot's latest save: a later read of the slot waits for it and takes its id.
+ */
+const storedIds = new Map<number, Promise<number | undefined>>();
 /** event saves in flight, so Stop's last clip pass sees the final kills */
-const persisting = new Set<Promise<void>>();
+const persisting = new Set<Promise<unknown>>();
 // the open match is known to be a mode with no counter overlay (Turf War), so
 // counter reads are lookalike misreads and are not collected at all (the icon
 // strip's reads are real in every mode)
 let objectiveBlocked = false;
-/** windows already cut, `${match first source id}:${window t}` */
 /**
  * Footage cut this capture, plus (at tick time) the session's saved clips
  * from earlier captures — the session outlives a capture, so its windows
@@ -228,7 +245,7 @@ export async function startCapture(): Promise<void> {
 	objectiveBlocked = false;
 	cuts.length = 0;
 	ownClipIds.clear();
-	timeline = new TimelineBuilder();
+	storedIds.clear();
 	let stream: MediaStream | null = null;
 	try {
 		const settings = readSettings();
@@ -259,14 +276,11 @@ export async function startCapture(): Promise<void> {
 		if (desktop?.track) stream.addTrack(desktop.track);
 		const videoTrack = stream.getVideoTracks()[0];
 		videoTrack?.addEventListener("ended", () => onSourceEnded(opened.stream));
-		video = document.createElement("video");
-		video.muted = true;
-		video.playsInline = true;
-		video.srcObject = stream;
+		video = createSourceVideo(stream);
 		await video.play();
 
 		// the worker first: a failed init must not leave the camera on
-		const starting = new AnalyzerClient(onResult, onWorkerError, undefined, {
+		const starting = new AnalyzerClient(onResult, onWorkerError, onAnalyzed, {
 			frameQueueLimit: FRAME_QUEUE_LIMIT,
 			webgpu: settings.webgpu,
 			onFrameError,
@@ -324,6 +338,12 @@ export async function startCapture(): Promise<void> {
 		clipTimer = setInterval(clipTick, CLIP_TICK_MS);
 		audioTimer = setInterval(audioCheck, AUDIO_CHECK_MS);
 		unsubscribeFeed = subscribeFeed(clipTick);
+		passthroughTrack = canPlaySourceAudio(settings.audioSource)
+			? (stream.getAudioTracks()[0] ?? null)
+			: null;
+		syncAudioPassthrough();
+		unsubscribeSettings = subscribeSettings(syncAudioPassthrough);
+		BroadcastLink.setCapturing(true);
 		// a session is only worth coming back to if the browser keeps it
 		requestPersistentStorage();
 		void trimEvents()
@@ -435,6 +455,7 @@ export function saveCurrentFrameAsFixture(): void {
 }
 
 function release(): void {
+	BroadcastLink.setCapturing(false);
 	releaseCaptureLock?.();
 	releaseCaptureLock = null;
 	stopSampler?.();
@@ -447,12 +468,56 @@ function release(): void {
 	audioTimer = null;
 	unsubscribeFeed?.();
 	unsubscribeFeed = null;
+	unsubscribeSettings?.();
+	unsubscribeSettings = null;
+	passthrough?.stop();
+	passthrough = null;
+	passthroughTrack = null;
 	ring?.stop();
 	ring = null;
 	client?.dispose();
 	client = null;
-	if (video) video.srcObject = null;
+	if (video) {
+		video.srcObject = null;
+		video.remove();
+	}
 	video = null;
+}
+
+/** Starts, stops or re-levels the source audio playback to match the settings, which can change mid-capture. */
+function syncAudioPassthrough(): void {
+	const { playSourceAudio, sourceAudioVolume } = readSettings();
+	if (!playSourceAudio || !passthroughTrack) {
+		passthrough?.stop();
+		passthrough = null;
+		return;
+	}
+	if (passthrough) {
+		passthrough.setVolume(sourceAudioVolume);
+		return;
+	}
+	try {
+		passthrough = startAudioPassthrough(passthroughTrack, sourceAudioVolume);
+	} catch (error) {
+		// biome-ignore lint/suspicious/noConsole: playback is a convenience, the capture carries on without it
+		console.warn("scanner: source audio playback failed", error);
+	}
+}
+
+/**
+ * Kept in the document while capturing: a detached element's play() gets
+ * aborted in some Chrome setups ("media was removed from the document").
+ */
+function createSourceVideo(stream: MediaStream): HTMLVideoElement {
+	const element = document.createElement("video");
+	element.muted = true;
+	element.playsInline = true;
+	element.ariaHidden = "true";
+	element.style.cssText =
+		"position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none";
+	element.srcObject = stream;
+	document.body.append(element);
+	return element;
 }
 
 /**
@@ -513,48 +578,59 @@ function onFrameError(message: string): void {
 	set({ failedFrames: snapshot.failedFrames + 1 });
 }
 
+function onAnalyzed(t: number): void {
+	BroadcastLink.observeFrameAnalyzed(t);
+}
+
 function onResult(
 	result: Parameters<ConstructorParameters<typeof AnalyzerClient>[0]>[0],
 ): void {
 	if (!result.gate.pass) return;
-	for (const event of result.events as DetectedEvent<FixtureData>[]) {
+	if (result.detector === MINIMAP_DETECTOR_ID) {
+		BroadcastLink.observeMapOpen(result.t);
+	}
+	for (const event of result.events) {
 		if (event.type === OBJECTIVE_EVENT_TYPE && objectiveBlocked) continue;
-		const action = timeline.push(event);
-		if (action.action === "merged" || action.action === "dropped") continue;
+		BroadcastLink.observeEvent(event);
+	}
+	for (const { action, key, event } of result.changes) {
+		// never stored, so a later read of its slot is stored as a new event
+		if (event.type === OBJECTIVE_EVENT_TYPE && objectiveBlocked) continue;
 		if (event.type === MAP_START_EVENT_TYPE) {
-			const mode = (event.data as MapStartData).mode;
-			objectiveBlocked = mode === "TW";
-		} else if (SCOREBOARD_EVENT_TYPES.includes(event.type)) {
+			objectiveBlocked = event.data.mode === "TW";
+		} else if (isScoreboardEvent(event)) {
 			objectiveBlocked = false;
 		}
-		const stale =
-			action.action === "added" ? undefined : storedIds.get(action.replaced);
-		// a run's trailing read only moves its time; the run's first read keeps the frame
-		const frame = action.action === "extended" ? undefined : result.frame;
-		const saving = persist(action.event, frame, stale);
+		// an amended read keeps its slot's frame
+		const frame = bringsFrame(action) ? result.frame : "kept";
+		const saving = persist(event, frame, storedIds.get(key));
+		storedIds.set(key, saving);
 		persisting.add(saving);
 		void saving.finally(() => persisting.delete(saving));
 	}
 }
 
+/** Saves the event over the one its slot held (`replacing`, once that is saved); resolves to the stored id. */
 async function persist(
 	event: DetectedEvent,
-	frame: Blob | undefined,
-	stale: number | undefined,
-): Promise<void> {
+	frame: Blob | "kept" | undefined,
+	replacing: Promise<number | undefined> | undefined,
+): Promise<number | undefined> {
+	const stale = await replacing;
+	let id = stale;
 	try {
 		// reusing the replaced event's id keeps match card keys stable, so
 		// repeat detections don't remount the cards
-		const id = await saveEvent(event, frame, stale);
-		storedIds.set(event, id);
-		if (uploadEnabled() && SCOREBOARD_EVENT_TYPES.includes(event.type)) {
+		id = await saveEvent(event, frame, stale);
+		const saved = id;
+		if (uploadEnabled() && isScoreboardEvent(event)) {
 			// a scoreboard closes its match — send it, again if it went out
 			// without one; a better read of an already sent scoreboard is not resent
 			const unsent =
 				stale === undefined ? unsentScoreboardMatches : unsentMatches;
 			refreshFeed();
 			await sendLive(
-				(built) => matchContaining(id)(built) && unsent(built),
+				(built) => matchContaining(saved)(built) && unsent(built),
 				newestSessionKey(),
 			);
 		}
@@ -562,6 +638,7 @@ async function persist(
 		set({ error: describeError(error) });
 	}
 	refreshFeed();
+	return id;
 }
 
 /**
@@ -624,27 +701,23 @@ function cutWindows(clipRing: ClipRingBuffer, nowT: number): void {
 	const feed = getFeed();
 	const session = currentSession(feed);
 	if (!session) return;
-	const saved: LiveCut[] = getClips()
-		.filter(
-			(clip) =>
-				clip.source.kind === "live" &&
-				findSession(feed, clip.source.sessionKey) === session &&
-				!ownClipIds.has(clip.id),
-		)
+	const saved: LiveCut[] = sessionClips(feed, session, getClips())
+		.filter((clip) => !ownClipIds.has(clip.id))
 		.map((clip) => ({
 			start: clip.start,
 			end: clip.end,
 			score: clip.score,
 			clipId: Promise.resolve(clip.id),
 		}));
+	const broadcast = BroadcastLink.followedBroadcast();
 	for (const built of session.clipMatches) {
-		for (const window of scoreWindows(
-			built.match,
-			povDeathTimes(built.sources),
-			{
-				minKills: readSettings().clipMinKills,
-			},
-		)) {
+		const game = streakGame(built);
+		const windows: Array<ClipWindow | MomentWindow> = broadcast
+			? castMomentWindows(game, built.match.objective)
+			: scoreWindows(game, game.deaths, {
+					minKills: readSettings().clipMinKills,
+				});
+		for (const window of windows) {
 			if (!windowClosed(window, nowT)) continue;
 			const overlapping = [...cuts, ...saved].filter(
 				(cut) => window.start < cut.end && window.end > cut.start,
@@ -654,13 +727,14 @@ function cutWindows(clipRing: ClipRingBuffer, nowT: number): void {
 				if (cuts.includes(cut)) cuts.splice(cuts.indexOf(cut), 1);
 				else saved.splice(saved.indexOf(cut), 1);
 			}
-			const clipId = cutClip(
+			const clipId = cutClip({
 				clipRing,
-				session.key,
-				built.match,
+				sessionKey: session.key,
+				match: built.match,
 				window,
-				overlapping,
-			);
+				replaces: overlapping,
+				broadcast,
+			});
 			cuts.push({
 				start: window.start,
 				end: window.end,
@@ -672,13 +746,22 @@ function cutWindows(clipRing: ClipRingBuffer, nowT: number): void {
 }
 
 /** Cuts and saves the window, then drops the clips it `replaces`; resolves to the saved clip's id. */
-async function cutClip(
-	clipRing: ClipRingBuffer,
-	sessionKey: number,
-	match: ScannerMatch,
-	window: ClipWindow,
-	replaces: readonly LiveCut[],
-): Promise<number | null> {
+async function cutClip({
+	clipRing,
+	sessionKey,
+	match,
+	window,
+	replaces,
+	broadcast,
+}: {
+	clipRing: ClipRingBuffer;
+	sessionKey: number;
+	match: ScannerMatch;
+	window: ClipWindow | MomentWindow;
+	replaces: readonly LiveCut[];
+	/** the broadcast the capture follows, whose replays scene the clip is for */
+	broadcast: BroadcastTarget | null;
+}): Promise<number | null> {
 	try {
 		const clip = await clipRing.cut(
 			window.start,
@@ -697,6 +780,8 @@ async function cutClip(
 				time: window.time,
 				score: window.score,
 				kills: window.kills,
+				...("moments" in window ? { moments: window.moments } : null),
+				...(broadcast ? { broadcast } : null),
 				mode: match.mode,
 				stage: match.stage,
 				hasAudio: clip.hasAudio,

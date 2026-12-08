@@ -11,16 +11,18 @@ import type { UserMapModePreferences } from "~/db/tables-json";
 import * as ModAuditLogRepository from "~/features/admin/ModAuditLogRepository.server";
 import { actorId } from "~/features/auth/core/user.server";
 import * as ChatRepository from "~/features/chat/ChatRepository.server";
+import { CANCELED_MATCH_SEASON } from "~/features/mmr/mmr-constants";
 import { databaseTimestampNow, dateToDatabaseTimestamp } from "~/utils/dates";
 import { shortNanoid } from "~/utils/id";
 import {
+	avoidsScreen,
 	commonUserMembersAgg,
 	commonUserSelect,
 	jsonArrayFrom,
 	matchProfileWeapons,
 } from "~/utils/kysely.server";
 import { errorIsSqliteForeignKeyConstraintFailure } from "~/utils/sql";
-import { userIsBanned } from "../ban/core/banned.server";
+import * as Bans from "../ban/core/Bans.server";
 import { FULL_GROUP_SIZE } from "./q-constants";
 import { SendouQError } from "./q-utils.server";
 
@@ -107,7 +109,7 @@ export async function findCurrentGroups() {
 				"GroupMatch.id as matchId",
 				commonUserMembersAgg(eb, {
 					mapModePreferences: eb.ref("User.mapModePreferences"),
-					noScreen: eb.ref("User.noScreen"),
+					noScreen: avoidsScreen(),
 					note: eb.ref("GroupMember.note"),
 					weapons: matchProfileWeapons(eb),
 					languages: eb.ref("User.languages"),
@@ -634,7 +636,7 @@ export async function findFriendsAndTeammates(userId: number) {
 		)
 		.execute();
 
-	const rowsWithoutBanned = rows.filter((row) => !userIsBanned(row.id));
+	const rowsWithoutBanned = rows.filter((row) => !Bans.isBanned(row.id));
 
 	const teamMemberIds = rowsWithoutBanned
 		.filter((row) => row.teamId)
@@ -719,6 +721,11 @@ export async function closeExpiredContinueVotes() {
 				),
 			)
 			.innerJoin("GroupMember", "GroupMember.groupId", "Group.id")
+			.leftJoin("Skill as CancellationSkill", (join) =>
+				join
+					.onRef("CancellationSkill.groupMatchId", "=", "GroupMatch.id")
+					.on("CancellationSkill.season", "=", CANCELED_MATCH_SEASON),
+			)
 			.leftJoin("GroupMatchContinueVote", (join) =>
 				join
 					.onRef("GroupMatchContinueVote.groupId", "=", "Group.id")
@@ -729,8 +736,12 @@ export async function closeExpiredContinueVotes() {
 				"GroupMatch.chatRoomId as matchChatRoomId",
 			])
 			.where("Group.matchmade", "=", 1)
-			.where("GroupMatch.confirmedAt", "is not", null)
-			.where("GroupMatch.confirmedAt", "<", cutoff)
+			.where((eb) =>
+				eb.or([
+					eb("GroupMatch.confirmedAt", "<", cutoff),
+					eb("CancellationSkill.createdAt", "<", cutoff),
+				]),
+			)
 			.where("GroupMatchContinueVote.id", "is", null)
 			.groupBy("Group.id")
 			.execute();
@@ -783,7 +794,9 @@ export async function findAllMapModePreferencesBySeasonNth(seasonNth: number) {
 					.selectFrom("Skill")
 					.select("Skill.id")
 					.whereRef("Skill.userId", "=", "User.id")
-					.where("Skill.season", "=", seasonNth),
+					.where("Skill.season", "=", seasonNth)
+					// a seeded skill alone doesn't make the user active
+					.where("Skill.matchesCount", ">", 0),
 			),
 		)
 		.$narrowType<{ mapModePreferences: UserMapModePreferences }>()

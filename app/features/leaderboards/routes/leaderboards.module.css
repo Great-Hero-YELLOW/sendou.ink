@@ -25,10 +25,6 @@
 	padding-inline-start: var(--s-4);
 }
 
-.tableName {
-	max-width: 117px;
-}
-
 .tierHeader {
 	display: flex;
 	align-items: center;
@@ -39,6 +35,16 @@
 
 .tablePower {
 	margin-inline-start: auto;
+}
+
+.roster {
+	flex: 1;
+}
+
+.avatarPlaceholder {
+	width: 24px;
+	height: 24px;
+	flex-shrink: 0;
 }
 
 .avatar {

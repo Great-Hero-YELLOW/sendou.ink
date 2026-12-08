@@ -6,7 +6,7 @@ import * as ExternalStreamRepository from "~/features/admin/ExternalStreamReposi
 import type { AuthenticatedUser } from "~/features/auth/core/user.server";
 import * as AvailabilityRepository from "~/features/availability/AvailabilityRepository.server";
 import * as Availability from "~/features/availability/core/Availability";
-import { userIsBanned } from "~/features/ban/core/banned.server";
+import * as Bans from "~/features/ban/core/Bans.server";
 import type { ShowcaseCalendarEvent } from "~/features/calendar/calendar-types";
 import {
 	COMBINED_STREAMS_KEY,
@@ -24,11 +24,7 @@ import {
 } from "~/features/friends/friends-constants";
 import {
 	type FriendActivity,
-	isJoinableFriendLobby,
-	resolveFriendActivity,
-	resolveSendouQMatchStreams,
-	resolveUpcomingLobbiesOfFriends,
-	resolveVisibleActiveLobbiesOfFriends,
+	friendActivityResolver,
 } from "~/features/friends/friends-utils.server";
 import * as ShowcaseTournaments from "~/features/front-page/core/ShowcaseTournaments.server";
 import * as LiveStream from "~/features/live-streams/core/LiveStream";
@@ -52,8 +48,10 @@ import type { CommonUser } from "~/utils/kysely.server";
 import {
 	avatarUrl,
 	BLANK_IMAGE_URL,
+	LOBBIES_ICON_URL,
 	lobbyPage,
 	navIconUrl,
+	SCRIMS_ICON_URL,
 	teamSchedulePage,
 	tournamentMatchPage,
 	userPage,
@@ -68,6 +66,8 @@ export type SidebarEvent = {
 	/** Whose avatar the event shows instead of a logo of its own. */
 	user: CommonUser | null;
 	startsAt: number;
+	/** Only for events with a set end, others last an unknown time. */
+	endsAt?: number;
 	type: "tournament" | "scrim" | "teamEvent" | "leagueMatch" | "lobby";
 	scrimStatus?: "booked" | "looking" | "requestPending";
 };
@@ -83,8 +83,6 @@ type SidebarFriend = {
 	matchId: number | null;
 	tournamentId: number | null;
 	lobbyId: number | null;
-	/** Present in a lobby with a free spot the viewer isn't in */
-	isInJoinableLobby: boolean;
 	stream: FriendActivity["stream"];
 };
 
@@ -111,8 +109,7 @@ export async function resolveSidebarData(user: AuthenticatedUser | undefined) {
 		};
 	}
 
-	const tournamentsData =
-		await ShowcaseTournaments.categorizedTournamentsByUserId(userId);
+	const tournamentsData = await ShowcaseTournaments.upcomingOfUser(userId);
 	const scrimsData = await ScrimPostRepository.findUserScrims(userId);
 	const friendsWithActivity =
 		await FriendRepository.findByUserIdWithActivity(userId);
@@ -120,13 +117,6 @@ export async function resolveSidebarData(user: AuthenticatedUser | undefined) {
 		await SavedCalendarEventRepository.findAllUpcomingByUserId(userId);
 	const incomingFriendRequestIds =
 		await FriendRepository.findPendingReceivedRequestIds(userId);
-	const streamedSendouQMatches = await resolveSendouQMatchStreams();
-	const upcomingLobbiesOfFriends =
-		await resolveUpcomingLobbiesOfFriends(userId);
-	const visibleLobbies = await resolveVisibleActiveLobbiesOfFriends({
-		viewerId: userId,
-		friendIds: friendsWithActivity.map((friend) => friend.id),
-	});
 	const lobbies = await findUpcomingLobbies(userId);
 	const teamEvents = await findUpcomingTeamEvents(userId);
 	const leagueMatches = await findUpcomingLeagueMatches(userId);
@@ -174,11 +164,9 @@ export async function resolveSidebarData(user: AuthenticatedUser | undefined) {
 		.sort((a, b) => a.startsAt - b.startsAt)
 		.slice(0, MAX_EVENTS_VISIBLE);
 
-	const friends = resolveFriends({
+	const friends = await resolveFriends({
+		viewerId: userId,
 		friendsWithActivity,
-		streamedSendouQMatches,
-		visibleLobbies,
-		upcomingLobbiesOfFriends,
 	});
 
 	const savedTournamentIds = savedTournaments.map((t) => t.id);
@@ -303,7 +291,7 @@ async function combinedStreams(): Promise<SidebarStream[]> {
 		[(row) => row.viewerCount, "desc"],
 	);
 	for (const row of xRankRowsMostViewedFirst) {
-		if (userIsBanned(row.id)) continue;
+		if (Bans.isBanned(row.id)) continue;
 		if (seenStreamKeys.has(LiveStream.key(row))) continue;
 		if (xRankUserIds.has(row.id)) continue;
 		xRankUserIds.add(row.id);
@@ -365,34 +353,21 @@ type FriendWithActivity = Awaited<
 	ReturnType<typeof FriendRepository.findByUserIdWithActivity>
 >[number];
 
-function resolveFriends({
+async function resolveFriends({
+	viewerId,
 	friendsWithActivity,
-	streamedSendouQMatches,
-	visibleLobbies,
-	upcomingLobbiesOfFriends,
 }: {
+	viewerId: number;
 	friendsWithActivity: FriendWithActivity[];
-	streamedSendouQMatches: Awaited<
-		ReturnType<typeof resolveSendouQMatchStreams>
-	>;
-	visibleLobbies: Awaited<
-		ReturnType<typeof resolveVisibleActiveLobbiesOfFriends>
-	>;
-	upcomingLobbiesOfFriends: Awaited<
-		ReturnType<typeof resolveUpcomingLobbiesOfFriends>
-	>;
 }) {
-	const entries = R.uniqueBy(friendsWithActivity, (f) => f.id).map((row) => {
-		const activity = resolveFriendActivity({
-			friendId: row.id,
-			tournamentId: row.tournamentId,
-			tournamentName: row.tournamentName,
-			teamMemberCount: row.teamMemberCount,
-			tournamentMinTeamSize: row.tournamentMinTeamSize,
-			sendouQMatchStreams: streamedSendouQMatches,
-			visibleLobbies,
-			upcomingLobby: upcomingLobbiesOfFriends.get(row.id),
-		});
+	const uniqueFriends = R.uniqueBy(friendsWithActivity, (f) => f.id);
+	const resolveActivity = await friendActivityResolver({
+		viewerId,
+		friendIds: uniqueFriends.map((friend) => friend.id),
+	});
+
+	const entries = uniqueFriends.map((row) => {
+		const activity = resolveActivity(row);
 
 		return {
 			row,
@@ -404,11 +379,7 @@ function resolveFriends({
 	});
 
 	return orderSidebarFriends(entries).map(({ row, activity }) =>
-		rowToSidebarFriend({
-			row,
-			activity,
-			isInJoinableLobby: isJoinableFriendLobby({ activity, visibleLobbies }),
-		}),
+		rowToSidebarFriend({ row, activity }),
 	);
 }
 
@@ -470,11 +441,9 @@ export function orderSidebarFriends<T extends OrderableFriend>(entries: T[]) {
 function rowToSidebarFriend({
 	row,
 	activity,
-	isInJoinableLobby,
 }: {
 	row: FriendWithActivity;
 	activity: FriendActivity;
-	isInJoinableLobby: boolean;
 }): SidebarFriend {
 	return {
 		id: row.id,
@@ -485,9 +454,8 @@ function rowToSidebarFriend({
 		badge: activity.badge,
 		activityType: activity.type,
 		matchId: activity.matchId,
-		tournamentId: activity.tournamentId ?? row.tournamentId,
+		tournamentId: activity.tournamentId,
 		lobbyId: activity.lobbyId,
-		isInJoinableLobby,
 		stream: activity.stream,
 	};
 }
@@ -572,6 +540,7 @@ export function teamEventToSidebarEvent(
 		logoUrl: event.teamAvatarUrl ?? TEAM_ICON_URL,
 		user: null,
 		startsAt: event.startsAt,
+		endsAt: event.endsAt,
 		type: "teamEvent" as const,
 	};
 }
@@ -586,7 +555,6 @@ export function findUpcomingLobbies(userId: number) {
 	});
 }
 
-const LOBBIES_ICON_URL = `${navIconUrl("lobbies")}.avif`;
 export function lobbyToSidebarEvent(lobby: {
 	id: number;
 	name: string;
@@ -602,8 +570,6 @@ export function lobbyToSidebarEvent(lobby: {
 		type: "lobby" as const,
 	};
 }
-
-const SCRIMS_ICON_URL = `${navIconUrl("scrims")}.avif`;
 
 export function scrimToSidebarEvent(s: SidebarScrim): SidebarEvent {
 	return {

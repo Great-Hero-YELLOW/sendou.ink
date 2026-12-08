@@ -12,7 +12,7 @@ import { Link } from "react-router";
 import type { Tables } from "~/db/tables";
 import { analyzerPage } from "~/features/build-analyzer/analyzer-urls";
 import type { BuildWeaponWithTop500Info } from "~/features/builds/builds-types";
-import * as Patches from "~/features/builds/core/patches";
+import * as Patches from "~/features/builds/core/Patches";
 import {
 	BuildGraphic,
 	type BuildGraphicOwner,
@@ -516,12 +516,14 @@ function AbilityIcon({
 		<div
 			className={clsx(styles.ability, { [styles.abilityMain]: isMain })}
 			data-testid={`${ability}-ability`}
+			title={name}
 		>
-			<Image
+			<img
 				alt={name}
-				title={name}
-				path={abilityImageUrl(ability)}
+				src={`${abilityImageUrl(ability)}.avif`}
 				className={styles.abilityImage}
+				draggable="false"
+				loading="lazy"
 			/>
 		</div>
 	);

@@ -107,7 +107,7 @@ export function Widget({
 				return widget.data.bio ? <article>{widget.data.bio}</article> : null;
 			case "bio-md":
 				return widget.data.bio ? (
-					<article className={styles.mdBio}>
+					<article className={styles.markdown}>
 						<React.Suspense fallback={null}>
 							<Markdown>{widget.data.bio}</Markdown>
 						</React.Suspense>
@@ -116,7 +116,13 @@ export function Widget({
 			case "trophies-owned":
 				return widget.data.length === 0 ? null : (
 					<React.Suspense fallback={null}>
-						<TrophyDisplay trophies={widget.data} userId={user.id} />
+						<TrophyDisplay trophies={widget.data} ownerUserId={user.id} />
+					</React.Suspense>
+				);
+			case "trophies-authored":
+				return widget.data.length === 0 ? null : (
+					<React.Suspense fallback={null}>
+						<TrophyDisplay trophies={widget.data} />
 					</React.Suspense>
 				);
 			case "badges-owned":
@@ -369,7 +375,7 @@ export function Widget({
 				);
 			case "markdown":
 				return widget.data.content ? (
-					<article>
+					<article className={styles.markdown}>
 						<React.Suspense fallback={null}>
 							<Markdown>{widget.data.content}</Markdown>
 						</React.Suspense>
@@ -893,7 +899,7 @@ function CommissionsWidget({
 				{isOpen ? t("user:commissions.open") : t("user:commissions.closed")}
 			</div>
 			{data.commissionText ? (
-				<div className={styles.widgetValueFooter}>{data.commissionText}</div>
+				<div className={styles.commissionText}>{data.commissionText}</div>
 			) : null}
 		</div>
 	);
@@ -1112,7 +1118,9 @@ function FriendsWidget({
 	return (
 		<div className={styles.friendsList}>
 			{itemsToDisplay.map((friend) => (
-				<UserLink key={friend.id} user={friend} className={styles.linkRow} />
+				<UserLink key={friend.id} user={friend} className={styles.linkRow}>
+					<span className="truncate">{friend.username}</span>
+				</UserLink>
 			))}
 			{!everythingVisible ? (
 				<div className="mt-4">

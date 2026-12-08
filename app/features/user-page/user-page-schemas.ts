@@ -1,5 +1,5 @@
 import * as v from "valibot";
-import { SMALL_TROPHIES_PER_DISPLAY_PAGE } from "~/features/trophies/trophies-constants";
+import { BUILD } from "~/features/builds/builds-constants";
 import {
 	OBJECT_PRONOUNS,
 	SUBJECT_PRONOUNS,
@@ -18,7 +18,6 @@ import {
 	textField,
 	textFieldOptional,
 	toggle,
-	trophies,
 	weaponPool,
 } from "~/form/fields";
 import {
@@ -109,13 +108,6 @@ export const userEditProfileBaseSchema = v.object({
 	country: selectDynamicOptional({
 		label: "labels.profileCountry",
 		searchable: true,
-	}),
-	favoriteTrophyIds: trophies({
-		label: "labels.profileFavoriteTrophies",
-		maxCount: SMALL_TROPHIES_PER_DISPLAY_PAGE,
-	}),
-	hiddenTrophyIds: trophies({
-		label: "labels.profileHiddenTrophies",
 	}),
 	commissionsOpen: toggle({
 		label: "labels.profileCommissionsOpen",
@@ -262,7 +254,7 @@ export const newBuildBaseSchema = v.object({
 		label: "labels.buildWeapons",
 		bottomText: "bottomTexts.buildWeapons",
 		minCount: 1,
-		maxCount: 5,
+		maxCount: BUILD.MAX_WEAPONS,
 		insertInGameOrder: true,
 		disableFavorites: true,
 		disableAltSkinDuplicates: true,
@@ -282,11 +274,11 @@ export const newBuildBaseSchema = v.object({
 	),
 	title: textField({
 		label: "labels.buildTitle",
-		maxLength: 50,
+		maxLength: BUILD.TITLE_MAX_LENGTH,
 	}),
 	description: textAreaOptional({
 		label: "labels.description",
-		maxLength: 280,
+		maxLength: BUILD.DESCRIPTION_MAX_LENGTH,
 	}),
 	modes: checkboxGroup({
 		label: "labels.buildModes",

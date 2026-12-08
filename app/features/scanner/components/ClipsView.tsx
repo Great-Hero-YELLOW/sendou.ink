@@ -12,10 +12,11 @@ import { FormWithConfirm } from "~/components/FormWithConfirm";
 import { downloadBlob } from "~/utils/download";
 import { SCANNER_PAGE } from "~/utils/urls";
 import { formatPosition } from "../core/format";
-import { modeLabel, stageLabel } from "../core/labels";
+import { clipTitle, modeLabel, stageLabel } from "../core/labels";
 import { scannerSearchParams } from "../scanner-search-params";
 import {
 	deleteClip,
+	deleteHistoryClips,
 	loadClipBlob,
 	MAX_HISTORY_CLIPS,
 	type ScannerClip,
@@ -24,7 +25,7 @@ import {
 import { ClipDialog } from "./ClipDialog";
 import styles from "./ClipsView.module.css";
 import { ClipVideo } from "./ClipVideo";
-import { refreshClips, useClips } from "./clips-feed";
+import { clipFileName, refreshClips, useClips } from "./clips-feed";
 import { useEventDateTimeFormatter } from "./format";
 import { SessionHeader } from "./SessionHeader";
 
@@ -36,7 +37,32 @@ export function ClipsView() {
 
 	return (
 		<div className={styles.view}>
-			<SessionHeader>
+			<SessionHeader
+				actions={
+					history.length > 0 ? (
+						<FormWithConfirm
+							dialogHeading={
+								history.length === 1
+									? "Delete the only clip?"
+									: `Delete all ${history.length} clips?`
+							}
+							description="Download anything you want to keep first."
+							submitButtonText="Delete all"
+							onConfirm={() => {
+								void deleteHistoryClips().then(() => refreshClips());
+							}}
+						>
+							<SendouButton
+								size="small"
+								variant="minimal-destructive"
+								icon={<Trash2 />}
+							>
+								Delete all
+							</SendouButton>
+						</FormWithConfirm>
+					) : null
+				}
+			>
 				<div className={styles.title}>
 					Clip history{" "}
 					<span className={styles.count}>
@@ -141,7 +167,7 @@ function ClipCard({
 			)}
 			<div className={styles.cardBody}>
 				<div className={styles.cardTitle}>
-					{clip.kills} splats
+					{clipTitle(clip)}
 					{where ? ` · ${where}` : null}
 				</div>
 				<div className={styles.cardMeta}>
@@ -214,13 +240,4 @@ function useStorageUsage(clipCount: number): number | null {
 function formatBytes(bytes: number): string {
 	if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 	return `${Math.round(bytes / 1024 ** 2)} MB`;
-}
-
-function clipFileName(clip: ScannerClip): string {
-	const source =
-		clip.source.kind === "vod"
-			? clip.source.name.replace(/\.[^.]+$/, "")
-			: new Date(clip.createdAt).toISOString().slice(0, 10);
-	const at = formatPosition(clip.t).replaceAll(":", "-");
-	return `${source}-${at}-${clip.kills}-splats.mp4`;
 }

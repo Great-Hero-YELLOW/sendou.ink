@@ -29,6 +29,7 @@ import {
 	calendarNewSchema,
 	customTeamPickPool,
 	teamPickSettingsFromFormValues,
+	venueFromFormValues,
 } from "../calendar-new-schemas";
 import { formValuesToInputBrackets } from "../calendar-progression-form";
 import type { CalendarEventTag } from "../calendar-types";
@@ -117,6 +118,14 @@ export const action = defineAction(
 			).map((badge) => badge.id),
 		);
 
+		if (tournamentToEdit) {
+			errorToastIfFalsy(
+				data.isLan === tournamentToEdit.isLan,
+				"A tournament can't switch between LAN and online after it's created",
+			);
+		}
+		const venue = venueFromFormValues(data);
+
 		const dates =
 			isAddingTournament && data.startTime ? [data.startTime] : data.date;
 		const startTimes = dates.map((date) => dateToDatabaseTimestamp(date));
@@ -140,6 +149,7 @@ export const action = defineAction(
 				? []
 				: data.badges.filter((badge) => attachableBadgeIds.has(badge)),
 			trophyId: data.trophyId ?? null,
+			venue,
 			// resolved by resolveImages from the `image()` field
 			avatarImgId: data.avatarImgId ?? undefined,
 			toToolsEnabled: data.toToolsEnabled,
@@ -159,7 +169,6 @@ export const action = defineAction(
 			isLeague: data.isLeague,
 			isDraft: data.isDraft,
 			isInvitational: data.isInvitational,
-			enableNoScreenToggle: data.enableNoScreenToggle,
 			enableSubs: data.enableSubs,
 			requireInGameNames: data.requireInGameNames,
 			autonomousSubs: data.autonomousSubs,
@@ -244,13 +253,16 @@ function sortedTagsOrNull(tags: Array<CalendarEventTag>) {
 /** Bracket progression from the `brackets` + `progression` fields, already validated by the schema's refine. */
 function bracketProgressionFromFormData(data: {
 	toToolsEnabled: boolean;
+	startTime?: Date | null;
 	brackets: Parameters<typeof formValuesToInputBrackets>[0];
 	progression: Parameters<typeof formValuesToInputBrackets>[1];
 }) {
 	if (!data.toToolsEnabled || data.brackets.length === 0) return null;
 
 	const validated = Progression.validatedBrackets(
-		formValuesToInputBrackets(data.brackets, data.progression),
+		formValuesToInputBrackets(data.brackets, data.progression, {
+			tournamentStartTime: data.startTime ?? undefined,
+		}),
 	);
 
 	return Progression.isBrackets(validated) ? validated : null;

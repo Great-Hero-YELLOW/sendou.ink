@@ -8,6 +8,8 @@ import {
 	calendarNewSchema,
 	customTeamPickPool,
 	teamPickSettingsFromFormValues,
+	valuesMovedWithStartTime,
+	venueNameAfterAddressPick,
 } from "./calendar-new-schemas";
 import {
 	defaultBracketsFormValues,
@@ -243,5 +245,133 @@ describe("customTeamPickPool", () => {
 
 	test("is empty without a pool", () => {
 		expect(customTeamPickPool({ teamPickModes: ["SZ"], pool: "" })).toEqual([]);
+	});
+});
+
+describe("valuesMovedWithStartTime", () => {
+	const previousStartTime = new Date("2026-01-10T18:00:00Z");
+	const newStartTime = addHours(previousStartTime, 7 * 24);
+
+	test("keeps registration closing and follow-up brackets the same distance from the moved start", () => {
+		const moved = valuesMovedWithStartTime({
+			previousStartTime,
+			newStartTime,
+			regClosesAt: subHours(previousStartTime, 1),
+			brackets: [
+				newBracketFormValue(),
+				{
+					...newBracketFormValue(),
+					startTime: addHours(previousStartTime, 24),
+				},
+			],
+		});
+
+		expect(moved?.regClosesAt).toEqual(subHours(newStartTime, 1));
+		expect(moved?.brackets.map((bracket) => bracket.startTime)).toEqual([
+			null,
+			addHours(newStartTime, 24),
+		]);
+	});
+
+	test.each([
+		{ why: "previous start time is unset", from: null, to: newStartTime },
+		{
+			why: "new start time is cleared",
+			from: previousStartTime,
+			to: undefined,
+		},
+	])("moves nothing when the $why", ({ from, to }) => {
+		expect(
+			valuesMovedWithStartTime({
+				previousStartTime: from,
+				newStartTime: to,
+				regClosesAt: subHours(previousStartTime, 1),
+				brackets: [newBracketFormValue()],
+			}),
+		).toBeNull();
+	});
+});
+
+describe("venueNameAfterAddressPick", () => {
+	const copied = { name: "Old Hall", isCopied: true };
+	const picked = { name: "Austin Convention Center", isCopied: false };
+	const nothingFilled = { name: "", isCopied: true };
+
+	test.each([
+		{
+			why: "an empty name gets the place's",
+			currentName: "",
+			filledName: nothingFilled,
+			placeName: "Hilton",
+			expected: "Hilton",
+		},
+		{
+			why: "a copied name follows the new place",
+			currentName: "Old Hall",
+			filledName: copied,
+			placeName: "Hilton",
+			expected: "Hilton",
+		},
+		{
+			why: "a name filled in from a picked place follows the next one",
+			currentName: "Austin Convention Center",
+			filledName: picked,
+			placeName: "Hilton",
+			expected: "Hilton",
+		},
+		{
+			why: "a typed name is kept over a place's",
+			currentName: "Big LAN Hall",
+			filledName: picked,
+			placeName: "Hilton",
+			expected: "Big LAN Hall",
+		},
+		{
+			why: "a typed name is kept over a copied one's replacement",
+			currentName: "Big LAN Hall",
+			filledName: copied,
+			placeName: "Hilton",
+			expected: "Big LAN Hall",
+		},
+		{
+			why: "a copied name is cleared by an address without a place",
+			currentName: "Old Hall",
+			filledName: copied,
+			placeName: null,
+			expected: "",
+		},
+		{
+			why: "a name from a picked place is kept by an address without a place",
+			currentName: "Austin Convention Center",
+			filledName: picked,
+			placeName: null,
+			expected: "Austin Convention Center",
+		},
+		{
+			why: "a typed name is kept by an address without a place",
+			currentName: "Big LAN Hall",
+			filledName: copied,
+			placeName: null,
+			expected: "Big LAN Hall",
+		},
+	])("$why", ({ currentName, filledName, placeName, expected }) => {
+		expect(
+			venueNameAfterAddressPick({ currentName, filledName, placeName }).name,
+		).toBe(expected);
+	});
+
+	test("a copied name no longer counts as filled in once replaced", () => {
+		const first = venueNameAfterAddressPick({
+			currentName: "Old Hall",
+			filledName: copied,
+			placeName: null,
+		});
+		const second = venueNameAfterAddressPick({
+			currentName: "Old Hall",
+			filledName: first.filledName,
+			placeName: "Hilton",
+		});
+
+		expect(second.name).toBe("Old Hall");
 	});
 });

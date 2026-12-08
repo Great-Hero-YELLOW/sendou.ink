@@ -71,6 +71,8 @@ export const BADGES_DOC_LINK = `${DOCS_SITE_URL}/guides/badges/`;
 export const API_DOC_LINK = `${DOCS_SITE_URL}/api/`;
 export const CREATING_TOURNAMENT_DOC_LINK = `${DOCS_SITE_URL}/guides/tournament-creation/`;
 export const BANNING_POLICY_DOC_LINK = `${DOCS_SITE_URL}/guides/banning-policy/`;
+export const BROADCAST_OVERLAYS_DOC_LINK = `${DOCS_SITE_URL}/guides/broadcast-overlays/`;
+export const SCANNER_DOC_LINK = `${DOCS_SITE_URL}/guides/scanner/`;
 
 export const PLUS_SERVER_DISCORD_URL = "https://discord.gg/FW4dKrY";
 export const SENDOU_INK_DISCORD_URL = "https://discord.gg/sendou";
@@ -85,6 +87,17 @@ export const GITHUB_CONTRIBUTORS_URL =
 export const ipLabsMaps = (pool: string) =>
 	`https://maps.iplabs.ink/?3&pool=${pool}`;
 export const SPLATOON_3_INK = "https://splatoon3.ink/";
+/** Opens the replay in the Nintendo Switch app's Splatoon 3 service (SplatNet 3). */
+export const nintendoReplayUrl = (replayCode: string) =>
+	`https://s.nintendo.com/av5ja-lp1/znca/game/4834290508791808?p=${encodeURIComponent(`/replay?code=${replayCode}`)}`;
+export const openStreetMapUrl = ({
+	latitude,
+	longitude,
+}: {
+	latitude: number;
+	longitude: number;
+}) =>
+	`https://www.openstreetmap.org/?mlat=${latitude}&mlon=${longitude}#map=17/${latitude}/${longitude}`;
 export const RHODESMAS_FREESOUND_PROFILE_URL =
 	"https://freesound.org/people/rhodesmas/";
 export const SPR_INFO_URL =
@@ -100,6 +113,10 @@ export const twitchUrl = (accountName: string) =>
 	`https://twitch.tv/${accountName}`;
 export const youtubeUrl = (channelId: string) =>
 	`https://youtube.com/channel/${channelId}`;
+export const youtubeThumbnailUrl = (
+	videoId: string,
+	variant: "mqdefault" | "hqdefault" | "hqdefault_live",
+) => `https://i.ytimg.com/vi/${videoId}/${variant}.jpg`;
 
 export const LOG_IN_URL = "/auth";
 export const LOG_OUT_URL = "/auth/logout";
@@ -120,6 +137,8 @@ export const TEAM_SEARCH_PAGE = "/t";
 export const NEW_TEAM_PAGE = "/t/new";
 export const CALENDAR_PAGE = "/calendar";
 export const CALENDAR_NEW_PAGE = "/calendar/new";
+export const CALENDAR_VENUE_SEARCH_ROUTE = "/calendar/venue-search";
+export const LAN_MAP_PAGE = "/calendar/lan-map";
 export const TOURNAMENT_NEW_PAGE = "/calendar/new?tournament=true";
 export const ORGANIZATION_NEW_PAGE = "/org/new";
 export const STOP_IMPERSONATING_URL = "/auth/impersonate/stop";
@@ -223,6 +242,9 @@ export const soundPath = (fileName: string) =>
 	`${STATIC_ASSETS_URL}/sounds/${fileName}.wav`;
 export const chatStickerUrl = (stickerId: string) =>
 	`${STATIC_ASSETS_URL}/img/chat-stickers/${stickerId}.gif`;
+/** URL of a supporter's custom chat sticker or emote by its file name. */
+export const customChatImageUrl = (fileName: string) =>
+	userSubmittedImageUrl(fileName);
 
 export const GET_FRIENDS_FOR_ADDING_ROUTE = "/friends-for-adding";
 export const PATRONS_LIST_ROUTE = "/patrons-list";
@@ -247,6 +269,8 @@ export const chatRoomMentionsSeenRoute = (roomId: number) =>
 export const voiceRoomDataRoute = (roomId: number) =>
 	`/api/voice/rooms/${roomId}`;
 export const VOICE_TELEMETRY_ROUTE = "/api/voice/telemetry";
+
+export const userCardPage = (userId: number) => `/user-card/${userId}`;
 
 export const userCardFriendshipPage = (userId: number) =>
 	`/user-card/${userId}/friendship`;
@@ -349,6 +373,8 @@ export const tournamentRulesPage = (tournamentId: number) =>
 	`/to/${tournamentId}/rules`;
 export const tournamentAdminPage = (tournamentId: number) =>
 	`/to/${tournamentId}/admin`;
+export const tournamentStationsDisplayPage = (tournamentId: number) =>
+	`/to/${tournamentId}/stations/display`;
 export const tournamentAdminRegistrationPage = (tournamentId: number) =>
 	`${tournamentAdminPage(tournamentId)}/registration`;
 export const tournamentAdminRegistrationEditPage = (
@@ -425,6 +451,8 @@ export const articlePreviewUrl = (slug: string) =>
 
 export const navIconUrl = (navItem: string) =>
 	`${STATIC_ASSETS_URL}/img/layout/${navItem}`;
+export const LOBBIES_ICON_URL = `${navIconUrl("lobbies")}.avif`;
+export const SCRIMS_ICON_URL = `${navIconUrl("scrims")}.avif`;
 export const gearImageUrl = (gearType: GearType, gearSplId: number) =>
 	`${STATIC_ASSETS_URL}/img/gear/${gearType.toLowerCase()}/${gearSplId}`;
 export const weaponCategoryUrl = (
@@ -489,6 +517,10 @@ export const modeImageUrl = (mode: ModeShortWithSpecial) =>
 	`${STATIC_ASSETS_URL}/img/modes/${mode}`;
 export const stageImageUrl = (stageId: StageId) =>
 	`${STATIC_ASSETS_URL}/img/stages/${stageId}`;
+/** The game's "?" stage tile, for a map not known yet (e.g. a counterpick still to be picked). */
+export const UNKNOWN_STAGE_IMAGE_URL = `${STATIC_ASSETS_URL}/img/stages/unknown`;
+export const stageVideoUrl = (stageId: StageId) =>
+	`${STATIC_ASSETS_URL}/videos/stages/${stageId}.mp4`;
 export const stageBannerImageUrl = (stageId: StageId) =>
 	`${STATIC_ASSETS_URL}/img/stage-banners/${stageId}.avif`;
 export const tierImageUrl = (tier: TierName | "CALCULATING") =>

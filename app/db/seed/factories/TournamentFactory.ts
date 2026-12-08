@@ -19,11 +19,14 @@ import {
 import { resolveMatchMapList } from "~/features/tournament-match/core/mapList.server";
 import { reportScore } from "~/features/tournament-match/core/reportScore.server";
 import * as TournamentMatchRepository from "~/features/tournament-match/TournamentMatchRepository.server";
+import { databaseTimestampNow } from "~/utils/dates";
 import { invariant } from "~/utils/invariant";
 import { actAs } from "../core/actAs";
 import { backdate } from "../core/backdate";
 import { defineFactory } from "../core/defineFactory";
 import { eventDefaults } from "./CalendarEventFactory";
+import * as TournamentBroadcastFactory from "./TournamentBroadcastFactory";
+import * as TournamentMatchScheduleFactory from "./TournamentMatchScheduleFactory";
 import * as TournamentTeamFactory from "./TournamentTeamFactory";
 
 const SINGLE_ELIMINATION: TournamentSettings["bracketProgression"] = [
@@ -68,6 +71,8 @@ type Options = {
 	isLeague?: boolean;
 	/** Set like the admin stream page does. */
 	castAccounts?: CastAccount[];
+	/** Set like the admin brackets page does. */
+	bracketOrder?: number[];
 };
 
 /** The maps of each round the factory starts, or one list every round shares; `isPlayableAt` is when a league round opens. */
@@ -85,6 +90,8 @@ type PlayMatchesFilter = {
 	matchIds?: number[];
 	/** Stop after this many maps, leaving unfinished sets in progress. */
 	mapCount?: number;
+	/** Teams that win the match they are in whichever side they are on, instead of its first team. */
+	winnerTeamIds?: number[];
 };
 
 /** Bracket idx(s) in the progression, or `"all"` = every bracket then finalize. */
@@ -109,7 +116,7 @@ export const { create } = defineFactory({
 	},
 	applyOptions: async (
 		tournament,
-		{ tier, tiers, isLeague, castAccounts }: Options,
+		{ tier, tiers, isLeague, castAccounts, bracketOrder }: Options,
 	) => {
 		if (isLeague) {
 			await db
@@ -125,6 +132,13 @@ export const { create } = defineFactory({
 			await TournamentRepository.updateCastAccounts({
 				tournamentId: tournament.id,
 				castAccounts,
+			});
+		}
+
+		if (bracketOrder) {
+			await TournamentRepository.updateBracketOrder({
+				tournamentId: tournament.id,
+				bracketOrder,
 			});
 		}
 
@@ -275,7 +289,7 @@ export async function startBracket(
 	return startedBracket.data.match.map((match) => ({ id: match.id }));
 }
 
-/** Marks a match casted by a Twitch account, adding the account to the cast accounts first like the stream page does. */
+/** Marks a match casted by a Twitch account, adding the account to the cast accounts (and its broadcast chat room) first like the stream page does. */
 export async function castMatch({
 	tournamentId,
 	matchId,
@@ -285,18 +299,7 @@ export async function castMatch({
 	matchId: number;
 	twitchAccount: string;
 }) {
-	const tournament = await TournamentRepository.findById(tournamentId);
-	invariant(tournament, `Tournament ${tournamentId} not found`);
-
-	const castAccount = { platform: "TWITCH" as const, account: twitchAccount };
-
-	await TournamentRepository.updateCastAccounts({
-		tournamentId,
-		castAccounts: [
-			...(tournament.castAccounts ?? []),
-			{ ...castAccount, name: twitchAccount },
-		],
-	});
+	const castAccount = await addCastAccount({ tournamentId, twitchAccount });
 	await TournamentRepository.setMatchAsCasted({
 		tournamentId,
 		matchId,
@@ -304,6 +307,143 @@ export async function castMatch({
 	});
 
 	clearTournamentDataCache(tournamentId);
+}
+
+/** Unsets the cast of a match like the match page's "Not casted", the channel featuring no match anymore. */
+export async function uncastMatch({
+	tournamentId,
+	matchId,
+}: {
+	tournamentId: number;
+	matchId: number;
+}) {
+	await TournamentRepository.setMatchAsCasted({
+		tournamentId,
+		matchId,
+		castAccount: null,
+	});
+
+	clearTournamentDataCache(tournamentId);
+}
+
+/** Holds a match back for a cast by a Twitch account, adding the account to the cast accounts first like the stream page does. */
+export async function lockMatch({
+	tournamentId,
+	matchId,
+	twitchAccount,
+}: {
+	tournamentId: number;
+	matchId: number;
+	twitchAccount: string;
+}) {
+	const castAccount = await addCastAccount({ tournamentId, twitchAccount });
+	await TournamentRepository.lockMatch({ tournamentId, matchId, castAccount });
+
+	clearTournamentDataCache(tournamentId);
+}
+
+/** Bans a map of a "ban 2" set's map list (`mapListIndex` its index) like the match page's ban button, the first ban being the lower seed's. */
+export async function banMap({
+	matchId,
+	mapListIndex,
+	authorId,
+}: {
+	matchId: number;
+	mapListIndex: number;
+	authorId: number;
+}) {
+	const events = await TournamentRepository.findPickBanEventsByMatchId(matchId);
+
+	await TournamentRepository.insertPickBanEvent({
+		authorId,
+		matchId,
+		stageId: null,
+		mode: null,
+		mapListIndex,
+		number: events.length + 1,
+		type: "BAN",
+	});
+}
+
+/**
+ * A tournament with its first bracket started, `roundsPlayed` rounds of it played, and its first playable match cast
+ * on a Twitch account whose broadcast `programUserId`'s OBS URL shows (the author's by default): a broadcast ready to
+ * produce. Teams are named "Team 1", "Team 2", ... by `teamRosters` order. `isMatchCast: false` adds the cast account
+ * but leaves the match to be cast, `maps` are the bracket's round maps (see {@link startBracket}). Returns the match and
+ * the OBS URL's key.
+ */
+export async function createBroadcasting(
+	overrides: Parameters<typeof create>[0],
+	{
+		teamRosters,
+		twitchAccount,
+		roundsPlayed = 0,
+		isMatchCast = true,
+		programUserId = overrides.authorId,
+		maps,
+	}: {
+		teamRosters: number[][];
+		twitchAccount: string;
+		roundsPlayed?: number;
+		isMatchCast?: boolean;
+		programUserId?: number;
+		maps?: RoundMaps;
+	},
+) {
+	const tournament = await create(overrides);
+	for (const [idx, memberUserIds] of teamRosters.entries()) {
+		await TournamentTeamFactory.create(
+			{
+				tournamentId: tournament.id,
+				team: { name: `Team ${idx + 1}`, prefersNotToHost: 0, teamId: null },
+				memberUserIds,
+			},
+			{ isCheckedIn: true },
+		);
+	}
+	await startBracket(tournament.id, { maps });
+	for (let round = 0; round < roundsPlayed; round++) {
+		await playMatches(tournament.id);
+	}
+
+	const match = await firstPlayableMatch(tournament.id);
+	if (isMatchCast) {
+		await castMatch({
+			tournamentId: tournament.id,
+			matchId: match.matchId,
+			twitchAccount,
+		});
+	} else {
+		await addCastAccount({ tournamentId: tournament.id, twitchAccount });
+		clearTournamentDataCache(tournament.id);
+	}
+	invariant(programUserId, "Expected an authorId or a programUserId");
+	const programKey = await TournamentBroadcastFactory.pointProgram({
+		userId: programUserId,
+		tournamentId: tournament.id,
+		channel: { platform: "TWITCH", account: twitchAccount },
+	});
+
+	return { ...tournament, matchId: match.matchId, programKey };
+}
+
+/** The first match of the first bracket with both teams known and no winner yet, and its first team. */
+export async function firstPlayableMatch(tournamentId: number) {
+	const tournament = await tournamentFromDB(tournamentId);
+	const match = tournament
+		.bracketByIdx(0)
+		?.data.match.find(
+			(candidate) =>
+				typeof candidate.opponent1?.id === "number" &&
+				typeof candidate.opponent2?.id === "number" &&
+				!candidate.winnerSide,
+		);
+	invariant(
+		typeof match?.opponent1?.id === "number",
+		"Started bracket has no playable match",
+	);
+
+	return { matchId: match.id, teamId: match.opponent1.id };
 }
 
 interface PlayedMatch {
@@ -318,8 +458,9 @@ interface PlayedMatch {
 }
 
 /**
- * Plays every match with both teams known, the higher seed winning each map through `reportScore` like
- * the match page. One pass only: matches these advance teams into are left for the next call.
+ * Plays every match with both teams known, the higher seed winning each map (unless `winnerTeamIds` names
+ * the other team) through `reportScore` like the match page. One pass only: matches these advance teams
+ * into are left for the next call.
  */
 export async function playMatches(
 	tournamentId: number,
@@ -330,6 +471,7 @@ export async function playMatches(
 	const played = playableMatches(tournament, filter);
 	for (const match of played) {
 		await setActiveRosters(tournamentId, match);
+		await agreeOnTimeOfLeagueSet(tournament, match.id);
 		await playOutMatch(tournamentId, match, filter.mapCount);
 	}
 
@@ -470,24 +612,28 @@ function playableMatches(
 					!filter.roundNumbers ||
 					filter.roundNumbers.includes(roundNumbers.get(match.roundId)!),
 			)
-			.flatMap((match) =>
-				match.opponent1?.id && match.opponent2?.id
-					? [
-							{
-								id: match.id,
-								bracketIdx,
-								roundNumber: roundNumbers.get(match.roundId)!,
-								groupNumber: groupNumbers.get(match.groupId)!,
-								winnerTeamId: match.opponent1.id,
-								loserTeamId: match.opponent2.id,
-							},
-						]
-					: [],
-			);
+			.flatMap((match) => {
+				const firstTeamId = match.opponent1?.id;
+				const secondTeamId = match.opponent2?.id;
+				if (!firstTeamId || !secondTeamId) return [];
+
+				const secondTeamWins = filter.winnerTeamIds?.includes(secondTeamId);
+
+				return [
+					{
+						id: match.id,
+						bracketIdx,
+						roundNumber: roundNumbers.get(match.roundId)!,
+						groupNumber: groupNumbers.get(match.groupId)!,
+						winnerTeamId: secondTeamWins ? secondTeamId : firstTeamId,
+						loserTeamId: secondTeamWins ? firstTeamId : secondTeamId,
+					},
+				];
+			});
 	});
 }
 
-/** Moves a played match into the past: its start and every reported game, a few minutes apart. */
+/** Moves a played match into the past: its start, its agreed time if it is a league set, and every reported game, a few minutes apart. */
 export async function backdateMatch({
 	matchId,
 	playedAt,
@@ -495,7 +641,11 @@ export async function backdateMatch({
 	matchId: number;
 	playedAt: Date;
 }) {
-	await backdate("TournamentMatch", matchId, { startedAt: playedAt });
+	const match = await findMatch(matchId);
+	await backdate("TournamentMatch", matchId, {
+		startedAt: playedAt,
+		scheduledAt: match.scheduledAt === null ? undefined : playedAt,
+	});
 
 	const results = await TournamentMatchRepository.findResultsByMatchId(matchId);
 	for (const [index, result] of results.entries()) {
@@ -527,6 +677,22 @@ async function setActiveRosters(tournamentId: number, match: PlayedMatch) {
 			),
 		});
 	}
+}
+
+/** A league set is only played once its teams agree on a time, so an unscheduled one gets *now*. */
+async function agreeOnTimeOfLeagueSet(
+	tournament: Awaited<ReturnType<typeof tournamentFromDB>>,
+	matchId: number,
+) {
+	if (!tournament.matchHasScheduling(matchId)) return;
+
+	const match = await findMatch(matchId);
+	if (match.scheduledAt !== null) return;
+
+	await TournamentMatchScheduleFactory.schedule({
+		matchId,
+		scheduledAt: databaseTimestampNow(),
+	});
 }
 
 async function playOutMatch(
@@ -606,4 +772,38 @@ async function findMatch(matchId: number) {
 	invariant(match, `Match ${matchId} not found`);
 
 	return match;
+}
+
+/** Adds a Twitch account to the tournament's cast accounts (unless already one) with its broadcast chat room, as the stream page does. Doesn't clear the tournament data cache. */
+export async function addCastAccount({
+	tournamentId,
+	twitchAccount,
+}: {
+	tournamentId: number;
+	twitchAccount: string;
+}) {
+	const tournament = await TournamentRepository.findById(tournamentId);
+	invariant(tournament, `Tournament ${tournamentId} not found`);
+
+	const castAccount = { platform: "TWITCH" as const, account: twitchAccount };
+	const castAccounts = tournament.castAccounts ?? [];
+
+	if (
+		!castAccounts.some(
+			(existing) =>
+				existing.platform === castAccount.platform &&
+				existing.account === castAccount.account,
+		)
+	) {
+		await TournamentRepository.updateCastAccounts({
+			tournamentId,
+			castAccounts: [...castAccounts, { ...castAccount, name: twitchAccount }],
+		});
+	}
+	await TournamentBroadcastFactory.create({
+		tournamentId,
+		channel: castAccount,
+	});
+
+	return castAccount;
 }

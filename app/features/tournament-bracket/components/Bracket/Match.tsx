@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Eye } from "lucide-react";
+import { Eye, Gamepad2 } from "lucide-react";
 import type * as React from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
@@ -13,6 +13,7 @@ import { TournamentStream } from "~/features/tournament/components/TournamentStr
 import { useTournamentVods } from "~/features/tournament/routes/to.$id";
 import { useTournament } from "~/features/tournament/tournament-context";
 import { matchEndedEarly } from "~/features/tournament-bracket/core/engine";
+import { useMatchStation } from "~/features/tournament-stations/match-stations-context";
 import { useAutoRerender } from "~/hooks/useAutoRerender";
 import { databaseTimestampToDate } from "~/utils/dates";
 import type { Unpacked } from "~/utils/types";
@@ -53,6 +54,8 @@ interface MatchProps {
 }
 
 export function Match(props: MatchProps) {
+	const user = useUser();
+	const tournament = useTournament();
 	const isBye = !props.match.opponent1 || !props.match.opponent2;
 
 	if (isBye) {
@@ -60,6 +63,7 @@ export function Match(props: MatchProps) {
 			<div
 				className={clsx(styles.matchBye, styles.matchWrapper)}
 				data-testid="match-bye"
+				data-flip-id={props.match.id}
 			>
 				<MatchLine
 					lineType={props.lineType}
@@ -69,8 +73,19 @@ export function Match(props: MatchProps) {
 		);
 	}
 
+	const ownTeamId = tournament.teamMemberOfByUser(user)?.id;
+
 	return (
-		<div className={styles.matchWrapper} data-testid="match-wrapper">
+		<div
+			className={styles.matchWrapper}
+			data-testid="match-wrapper"
+			data-flip-id={props.match.id}
+			data-minimap-match={minimapState({
+				match: props.match,
+				ownTeamId,
+				isPreview: props.isPreview,
+			})}
+		>
 			<MatchHeader {...props} />
 			<MatchContent {...props}>
 				<MatchRow {...props} side={1} />
@@ -94,6 +109,24 @@ export function Match(props: MatchProps) {
 			/>
 		</div>
 	);
+}
+
+/** How the match shows on the bracket's minimap, see `BracketCanvasControls`: the viewer's team's matches whatever their state, then the ones with both teams known (played or being played) so the bracket's progress shows at a glance. */
+function minimapState({
+	match,
+	ownTeamId,
+	isPreview,
+}: {
+	match: MatchProps["match"];
+	ownTeamId?: number;
+	isPreview?: boolean;
+}) {
+	const teamIds = [match.opponent1?.id, match.opponent2?.id];
+	if (ownTeamId !== undefined && teamIds.includes(ownTeamId)) return "own";
+	if (isPreview) return "pending";
+	if (teamIds.every((teamId) => typeof teamId === "number")) return "set";
+
+	return "pending";
 }
 
 /**
@@ -148,7 +181,7 @@ function MatchExitLabels({
 						: "tournament:bracket.exit.loser",
 					{ bracket },
 				);
-				const label = `${bracket} ${type === "winner" ? "[W]" : "[L]"}`;
+				const label = matchExitLabel(bracket, type);
 
 				return (
 					<div key={type} className={styles.matchExitRow}>
@@ -175,6 +208,11 @@ function MatchExitLabels({
 			})}
 		</div>
 	);
+}
+
+/** Text shown right of a match for where its winner or loser goes, e.g. "Beta [L]". */
+export function matchExitLabel(bracketName: string, type: "winner" | "loser") {
+	return `${bracketName} ${type === "winner" ? "[W]" : "[L]"}`;
 }
 
 function MatchHeader({ match, type, roundNumber, group }: MatchProps) {
@@ -209,6 +247,7 @@ function MatchHeader({ match, type, roundNumber, group }: MatchProps) {
 		return streamingParticipants.some((p) => matchParticipants.includes(p));
 	};
 	const toBeCasted = !isOver && tournament.isMatchLockedForCast(match.id);
+	const station = useMatchStation(match.id);
 
 	return (
 		<div className={styles.matchHeader}>
@@ -216,7 +255,31 @@ function MatchHeader({ match, type, roundNumber, group }: MatchProps) {
 				{prefix()}
 				{roundNumber}.{match.number}
 			</div>
-			{toBeCasted ? (
+			{station ? (
+				<SendouPopover
+					placement="top"
+					trigger={
+						<SendouButton
+							className={clsx(
+								styles.matchHeaderBox,
+								styles.matchHeaderBoxButton,
+								styles.matchHeaderStation,
+							)}
+							testId="bracket-match-station"
+						>
+							<Gamepad2 aria-hidden="true" />
+							{station.shortName}
+						</SendouButton>
+					}
+				>
+					<div className="stack xs">
+						<div className="font-bold">{station.name}</div>
+						{station.locationNote ? (
+							<div className="text-sm text-lighter">{station.locationNote}</div>
+						) : null}
+					</div>
+				</SendouPopover>
+			) : toBeCasted ? (
 				<SendouPopover
 					trigger={
 						<SendouButton
@@ -504,6 +567,8 @@ function MatchVods({ vods }: MatchVodsProps) {
 function MatchTimer({ match, bracket }: Pick<MatchProps, "match" | "bracket">) {
 	const tournament = useTournament();
 
+	// LAN matches have no deadline, the stations set the pace
+	if (tournament.isLan) return null;
 	if (bracket.hasScheduling) return null;
 	if (!match.startedAt) return null;
 

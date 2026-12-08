@@ -1,9 +1,15 @@
+import { addMilliseconds } from "date-fns";
 import * as v from "valibot";
 import type { TeamPickSettings } from "~/db/tables-json";
+import { TIMEZONES } from "~/features/lfg/lfg-constants";
 import { MapPool } from "~/features/map-list-generator/core/map-pool";
 import * as TeamPick from "~/features/tournament/core/TeamPick";
-import { TEAM_PICK_POOLS } from "~/features/tournament/tournament-constants";
 import {
+	TEAM_PICK_POOLS,
+	TOURNAMENT,
+} from "~/features/tournament/tournament-constants";
+import {
+	addressSearchOptional,
 	array,
 	badges,
 	checkboxGroup,
@@ -28,30 +34,30 @@ import type { ModeShort } from "~/modules/in-game-lists/types";
 import { id, modeShort, superRefine, type ValidationCtx } from "~/utils/schema";
 import { CALENDAR_EVENT } from "./calendar-constants";
 import {
+	type BracketFormValue,
 	bracketsFormField,
 	progressionFormField,
+	shiftBracketStartTimes,
 	validateBracketProgressionFormValues,
 } from "./calendar-progression-form";
 import type { CalendarEventTag } from "./calendar-types";
-import { calendarEventMaxDate, calendarEventMinDate } from "./calendar-utils";
 import * as CalendarEvent from "./core/CalendarEvent";
 
-// the league tag is derived from the league setting, never picked by hand
-const PICKABLE_TAGS = CALENDAR_EVENT.TAGS.filter((tag) => tag !== "LEAGUE");
-
-/** The `tags` field as rendered for tournaments, their team size tag is derived from `minMembersPerTeam` instead. */
+/** The `tags` field as rendered for tournaments, their team size tag is derived from their settings instead. */
 export const tournamentTagsField = checkboxGroup({
 	label: "labels.tags",
 	items: tagItems(
-		PICKABLE_TAGS.filter((tag) => !CalendarEvent.isVersusTag(tag)),
+		CalendarEvent.PICKABLE_TAGS.filter(
+			(tag) => !CalendarEvent.isVersusTag(tag),
+		),
 	),
 });
 
 /** Single date row of the {@link calendarNewBaseSchema} `date` array (calendar events). */
 const calendarEventDateField = datetime({
 	label: "labels.date",
-	min: calendarEventMinDate,
-	max: calendarEventMaxDate,
+	min: CalendarEvent.earliestDate,
+	max: CalendarEvent.latestDate,
 });
 
 // extracted so the literal item values don't widen to `string` in the object's inferred value type
@@ -108,6 +114,18 @@ export const calendarNewBaseSchema = v.object({
 		maxLength: CALENDAR_EVENT.DESCRIPTION_MAX_LENGTH,
 	}),
 	organizationId: selectDynamicOptional({ label: "labels.organization" }),
+	// an event with a venue is a LAN, the venue fields are only rendered (and validated) when this is on
+	isLan: toggle({ label: "labels.isLan" }),
+	venueAddress: addressSearchOptional({ label: "labels.venueAddress" }),
+	venueName: textFieldOptional({
+		label: "labels.venueName",
+		bottomText: "bottomTexts.venueName",
+		maxLength: CALENDAR_EVENT.VENUE_NAME_MAX_LENGTH,
+	}),
+	venueTimezone: selectDynamicOptional({
+		label: "labels.venueTimezone",
+		searchable: true,
+	}),
 	rules: textAreaOptional({
 		label: "labels.rules",
 		bottomText: "bottomTexts.bioMarkdown",
@@ -123,8 +141,8 @@ export const calendarNewBaseSchema = v.object({
 	startTime: datetimeOptional({
 		label: "labels.date",
 		bottomText: "bottomTexts.tournamentStartTime",
-		min: calendarEventMinDate,
-		max: calendarEventMaxDate,
+		min: CalendarEvent.earliestDate,
+		max: CalendarEvent.latestDate,
 	}),
 	bracketUrl: textFieldOptional({
 		label: "labels.bracketUrl",
@@ -139,7 +157,7 @@ export const calendarNewBaseSchema = v.object({
 	}),
 	tags: checkboxGroup({
 		label: "labels.tags",
-		items: tagItems(PICKABLE_TAGS),
+		items: tagItems(CalendarEvent.PICKABLE_TAGS),
 	}),
 	badges: badges({ label: "labels.badges", maxCount: 50 }),
 	trophyId: customField({ initialValue: null }, v.nullish(id)),
@@ -151,8 +169,8 @@ export const calendarNewBaseSchema = v.object({
 	regClosesAt: datetimeOptional({
 		label: "labels.regClosesAt",
 		bottomText: "bottomTexts.regClosesAtDate",
-		min: calendarEventMinDate,
-		max: calendarEventMaxDate,
+		min: CalendarEvent.earliestDate,
+		max: CalendarEvent.latestDate,
 	}),
 	minMembersPerTeam: radioGroup({
 		label: "labels.playersCount",
@@ -178,10 +196,6 @@ export const calendarNewBaseSchema = v.object({
 	isRanked: toggle({
 		label: "labels.ranked",
 		bottomText: "bottomTexts.ranked",
-	}),
-	enableNoScreenToggle: toggle({
-		label: "labels.splattercolorScreenToggle",
-		bottomText: "bottomTexts.splattercolorScreen",
 	}),
 	enableSubs: toggle({
 		label: "labels.lfgTab",
@@ -225,6 +239,10 @@ export const TOURNAMENT_FORM_STEPS: ReadonlyArray<
 		label: "steps.tournament.basics",
 		fields: [
 			"name",
+			"isLan",
+			"venueAddress",
+			"venueName",
+			"venueTimezone",
 			"startTime",
 			"regClosesAt",
 			"organizationId",
@@ -241,11 +259,10 @@ export const TOURNAMENT_FORM_STEPS: ReadonlyArray<
 		fields: [
 			"minMembersPerTeam",
 			"maxMembersPerTeam",
-			"isInvitational",
 			"requireInGameNames",
+			"isInvitational",
 			"enableSubs",
 			"autonomousSubs",
-			"enableNoScreenToggle",
 			"isRanked",
 			"isLeague",
 			"isTest",
@@ -299,6 +316,10 @@ function calendarNewSyncRefine(
 			path: ["startTime"],
 			message: "forms:errors.required",
 		});
+	}
+
+	if (data.isLan) {
+		validateVenue(data, ctx);
 	}
 
 	// a calendar event needs a bracket URL; tournaments default to sendou.ink in the action
@@ -364,11 +385,41 @@ function calendarNewSyncRefine(
 		data.toToolsEnabled &&
 		data.minMembersPerTeam === "4" &&
 		data.maxMembersPerTeam &&
-		(data.maxMembersPerTeam < 4 || data.maxMembersPerTeam > 10)
+		(data.maxMembersPerTeam < 4 ||
+			data.maxMembersPerTeam > TOURNAMENT.MAX_MEMBERS_PER_TEAM_UPPER_LIMIT)
 	) {
 		ctx.addIssue({
 			path: ["maxMembersPerTeam"],
 			message: "forms:errors.maxMembersRange",
+		});
+	}
+}
+
+function validateVenue(
+	data: Pick<
+		v.InferOutput<typeof calendarNewBaseSchema>,
+		"venueAddress" | "venueName" | "venueTimezone"
+	>,
+	ctx: ValidationCtx,
+) {
+	if (!data.venueAddress) {
+		ctx.addIssue({
+			path: ["venueAddress"],
+			message: "forms:errors.required",
+		});
+	}
+
+	if (!data.venueName) {
+		ctx.addIssue({
+			path: ["venueName"],
+			message: "forms:errors.required",
+		});
+	}
+
+	if (!data.venueTimezone || !TIMEZONES.includes(data.venueTimezone)) {
+		ctx.addIssue({
+			path: ["venueTimezone"],
+			message: "forms:errors.required",
 		});
 	}
 }
@@ -436,6 +487,81 @@ function validateTeamPick(
 	}
 }
 
+/** Zone the times of the form are entered in: a LAN's venue zone, `null` (browser's own) otherwise. */
+export function venueTimeZoneFromFormValues(values: Record<string, unknown>) {
+	if (!values.isLan) return null;
+
+	const timeZone = values.venueTimezone;
+	return typeof timeZone === "string" && TIMEZONES.includes(timeZone)
+		? timeZone
+		: null;
+}
+
+/** The venue the form values describe, `null` for an online event. */
+export function venueFromFormValues(
+	data: Pick<
+		v.InferOutput<typeof calendarNewBaseSchema>,
+		"isLan" | "venueAddress" | "venueName" | "venueTimezone"
+	>,
+) {
+	if (
+		!data.isLan ||
+		!data.venueAddress ||
+		!data.venueName ||
+		!data.venueTimezone
+	) {
+		return null;
+	}
+
+	return {
+		name: data.venueName,
+		address: data.venueAddress.address,
+		city: data.venueAddress.city,
+		countryCode: data.venueAddress.countryCode,
+		latitude: data.venueAddress.latitude,
+		longitude: data.venueAddress.longitude,
+		timezone: data.venueTimezone,
+	};
+}
+
+/** A venue name that wasn't typed by the TO: copied from the copied tournament or filled in from a picked place. */
+export interface FilledVenueName {
+	name: string;
+	isCopied: boolean;
+}
+
+/**
+ * Venue name after an address is picked. A filled in name follows the picked place, one the TO typed is kept.
+ * A copied name belonged to another venue, so an address without a place name clears it.
+ */
+export function venueNameAfterAddressPick({
+	currentName,
+	filledName,
+	placeName,
+}: {
+	currentName: string;
+	filledName: FilledVenueName;
+	placeName: string | null;
+}): { name: string; filledName: FilledVenueName } {
+	const isFilledIn = !currentName || currentName === filledName.name;
+
+	if (placeName) {
+		return {
+			name: isFilledIn ? placeName : currentName,
+			filledName: { name: placeName, isCopied: false },
+		};
+	}
+
+	if (filledName.isCopied) {
+		return {
+			name: isFilledIn ? "" : currentName,
+			filledName: { name: "", isCopied: false },
+		};
+	}
+
+	return { name: currentName, filledName };
+}
+
 /** Team pick settings the form values describe, a picked mode without a count gets the default one. */
 export function teamPickSettingsFromFormValues(data: {
 	teamPickModes: ModeShort[];
@@ -466,4 +592,34 @@ export function customTeamPickPool(data: {
 	return MapPool.toDbList(data.pool).filter((map) =>
 		data.teamPickModes.includes(map.mode),
 	);
+}
+
+/**
+ * Registration closing and follow-up bracket start times moved by as much as the tournament start time moved,
+ * so they keep their distance to it (e.g. when a copy is moved to its new date). Null if either start time is unset.
+ */
+export function valuesMovedWithStartTime({
+	previousStartTime,
+	newStartTime,
+	regClosesAt,
+	brackets,
+}: {
+	previousStartTime: unknown;
+	newStartTime: unknown;
+	regClosesAt: unknown;
+	brackets: BracketFormValue[];
+}) {
+	if (!(previousStartTime instanceof Date) || !(newStartTime instanceof Date)) {
+		return null;
+	}
+
+	const offsetMs = newStartTime.getTime() - previousStartTime.getTime();
+
+	return {
+		regClosesAt:
+			regClosesAt instanceof Date
+				? addMilliseconds(regClosesAt, offsetMs)
+				: regClosesAt,
+		brackets: shiftBracketStartTimes(brackets, offsetMs),
+	};
 }

@@ -1,6 +1,7 @@
 import { addDays } from "date-fns";
 import type { NotNull, Transaction } from "kysely";
 import { sql } from "kysely";
+import * as R from "remeda";
 import { db } from "~/db/sql";
 import type { DB, Tables } from "~/db/tables";
 import { actorId } from "~/features/auth/core/user.server";
@@ -20,7 +21,9 @@ import {
 	tournamentLogoWithDefault,
 } from "~/utils/kysely.server";
 import { toDBBoolean } from "~/utils/sql";
+import { randomTeamName } from "~/utils/team-name";
 import * as TournamentAuditLogRepository from "./TournamentAuditLogRepository.server";
+import { TOURNAMENT } from "./tournament-constants";
 
 const TEAM_CHAT_ROOM_LIFESPAN_DAYS = 7;
 const LEAGUE_TEAM_CHAT_ROOM_LIFESPAN_DAYS = 60;
@@ -189,15 +192,12 @@ export function insert({
 	team,
 	avatarImgId = null,
 	userId,
-	additionalMemberUserIds = [],
 	tournamentId,
 }: {
 	team: Pick<Tables["TournamentTeam"], "name" | "prefersNotToHost" | "teamId">;
 	avatarImgId?: number | null;
 	/** The user who becomes the team owner. */
 	userId: number;
-	/** Non-owner members to add to the team on creation. */
-	additionalMemberUserIds?: number[];
 	tournamentId: number;
 }) {
 	return db.transaction().execute(async (trx) => {
@@ -240,43 +240,206 @@ export function insert({
 			trx,
 		);
 
-		if (additionalMemberUserIds.length > 0) {
-			const members: Array<
-				Pick<
-					Tables["TournamentTeamMember"],
-					"tournamentTeamId" | "userId" | "inGameName" | "isSub"
-				>
-			> = [];
-			for (const memberUserId of additionalMemberUserIds) {
-				members.push({
-					tournamentTeamId: tournamentTeam.id,
-					userId: memberUserId,
-					inGameName: await resolveInGameName(
-						{ tournamentId, userId: memberUserId },
-						trx,
+		return {
+			...tournamentTeam,
+			roomsChangedUserIds: await ensureChatRoom(tournamentTeam.id, trx),
+		};
+	});
+}
+
+/** A player without an account an organizer adds to a LAN tournament's roster, created as a placeholder user (`User.isPlaceholder`). */
+interface NewPlaceholderPlayer {
+	name: string;
+	inGameName: string | null;
+}
+
+/** Names of the players without an account on the tournament's teams. */
+export function findPlaceholderNamesByTournamentId(tournamentId: number) {
+	return db
+		.selectFrom("TournamentTeamMember")
+		.innerJoin(
+			"TournamentTeam",
+			"TournamentTeam.id",
+			"TournamentTeamMember.tournamentTeamId",
+		)
+		.innerJoin("User", "User.id", "TournamentTeamMember.userId")
+		.select(["TournamentTeam.id as tournamentTeamId", "User.username"])
+		.where("TournamentTeam.tournamentId", "=", tournamentId)
+		.where("User.isPlaceholder", "=", 1)
+		.execute();
+}
+
+/**
+ * Creates the user of a player without an account, to be added to a roster. Exported for the user factory, the app creates them via `upsertRegistration`.
+ * @internal
+ */
+export function insertPlaceholderPlayer(
+	{ name, inGameName }: NewPlaceholderPlayer,
+	trx?: Transaction<DB>,
+) {
+	return (trx ?? db)
+		.insertInto("User")
+		.values({
+			discordId: null,
+			defaultName: name,
+			inGameName,
+			isPlaceholder: 1,
+			createdAt: databaseTimestampNow(),
+		})
+		.returning("id")
+		.executeTakeFirstOrThrow();
+}
+
+/**
+ * Creates the fake player pool (`User.isFakePlayer`) like the migration that added it does in production. Exported
+ * for the user factory, a wiped database (dev seed, tests) doesn't have it.
+ * @internal
+ */
+export function insertFakePlayerPool() {
+	const createdAt = databaseTimestampNow();
+
+	return db
+		.insertInto("User")
+		.values(
+			Array.from({ length: TOURNAMENT.FAKE_PLAYER_POOL_SIZE }, (_, i) => ({
+				discordId: null,
+				defaultName: `Fake player ${i + 1}`,
+				isPlaceholder: 1 as const,
+				isFakePlayer: 1 as const,
+				createdAt,
+			})),
+		)
+		.execute();
+}
+
+/**
+ * Fills a test tournament with `count` fake teams of `membersPerTeam` fake players (`User.isFakePlayer`) each, taken
+ * in id order from the ones not on any of its teams yet. Every team gets a random name unique in the tournament, its
+ * first player as captain, the map pool `mapPool` draws (if given) and is checked in with `isCheckedIn`.
+ * @returns the ids of the created teams.
+ */
+export function insertFakeTeams({
+	tournamentId,
+	count,
+	membersPerTeam,
+	mapPool,
+	isCheckedIn,
+}: {
+	tournamentId: number;
+	count: number;
+	membersPerTeam: number;
+	/** Draws a team's counterpick map pool, `null` when teams don't pick maps. */
+	mapPool: (() => MapPool) | null;
+	isCheckedIn: boolean;
+}) {
+	return db.transaction().execute(async (trx) => {
+		const playerIds = (
+			await trx
+				.selectFrom("User")
+				.select("User.id")
+				.where("User.isFakePlayer", "=", 1)
+				.where(({ not, exists, selectFrom }) =>
+					not(
+						exists(
+							selectFrom("TournamentTeamMember")
+								.innerJoin(
+									"TournamentTeam",
+									"TournamentTeam.id",
+									"TournamentTeamMember.tournamentTeamId",
+								)
+								.select("TournamentTeamMember.userId")
+								.whereRef("TournamentTeamMember.userId", "=", "User.id")
+								.where("TournamentTeam.tournamentId", "=", tournamentId),
+						),
 					),
-					isSub,
+				)
+				.orderBy("User.id", "asc")
+				.limit(count * membersPerTeam)
+				.execute()
+		).map((row) => row.id);
+		invariant(
+			playerIds.length === count * membersPerTeam,
+			"Not enough fake players left",
+		);
+
+		const takenNames = new Set(
+			(
+				await trx
+					.selectFrom("TournamentTeam")
+					.select("TournamentTeam.name")
+					.where("TournamentTeam.tournamentId", "=", tournamentId)
+					.execute()
+			).map((row) => row.name),
+		);
+
+		const teamIds: number[] = [];
+		for (const memberUserIds of R.chunk(playerIds, membersPerTeam)) {
+			let name = randomTeamName();
+			while (takenNames.has(name)) name = randomTeamName();
+			takenNames.add(name);
+
+			const { id } = await trx
+				.insertInto("TournamentTeam")
+				.values({
+					tournamentId,
+					name,
+					inviteCode: shortNanoid(),
+					prefersNotToHost: 0,
+					teamId: null,
+				})
+				.returning("id")
+				.executeTakeFirstOrThrow();
+			teamIds.push(id);
+
+			await trx
+				.insertInto("TournamentTeamMember")
+				.values(
+					memberUserIds.map((userId, i) => ({
+						tournamentTeamId: id,
+						userId,
+						role: i === 0 ? ("OWNER" as const) : ("REGULAR" as const),
+						inGameName: null,
+						isSub: 0 as const,
+						isOrganizerAdded: 1 as const,
+					})),
+				)
+				.execute();
+
+			for (const [i, userId] of memberUserIds.entries()) {
+				await TournamentAuditLogRepository.insert(
+					{
+						type: i === 0 ? "TEAM_REGISTERED" : "MEMBER_ADDED",
+						tournamentTeamId: id,
+						subjectUserId: userId,
+					},
+					trx,
+				);
+			}
+
+			if (mapPool) {
+				await replaceCounterpickMaps(trx, {
+					tournamentTeamId: id,
+					mapPool: mapPool(),
 				});
 			}
 
-			await trx.insertInto("TournamentTeamMember").values(members).execute();
-
-			for (const memberUserId of additionalMemberUserIds) {
+			if (isCheckedIn) {
+				await trx
+					.insertInto("TournamentTeamCheckIn")
+					.values({
+						checkedInAt: databaseTimestampNow(),
+						tournamentTeamId: id,
+						bracketIdx: null,
+					})
+					.execute();
 				await TournamentAuditLogRepository.insert(
-					{
-						type: "MEMBER_ADDED",
-						tournamentTeamId: tournamentTeam.id,
-						subjectUserId: memberUserId,
-					},
+					{ type: "TEAM_CHECKED_IN", tournamentTeamId: id },
 					trx,
 				);
 			}
 		}
 
-		return {
-			...tournamentTeam,
-			roomsChangedUserIds: await ensureChatRoom(tournamentTeam.id, trx),
-		};
+		return teamIds;
 	});
 }
 
@@ -295,8 +458,10 @@ export function upsertRegistration({
 	avatarImgId,
 	ownerUserId,
 	ownerChange,
-	membersToAdd,
+	membersToAdd: existingUsersToAdd,
 	membersToRemove,
+	newPlaceholders = [],
+	placeholderRenames = [],
 	inGameNameUpdates,
 	tournamentNameUpdates,
 	mapPool,
@@ -309,12 +474,19 @@ export function upsertRegistration({
 	teamId: number | null;
 	/** Resolved pickup team logo image id (null for none / linked teams). */
 	avatarImgId: number | null;
-	/** Roster owner/captain. Assigned the OWNER role when creating a new team. */
-	ownerUserId: number;
+	/** Roster owner/captain, or one of `newPlaceholders`. Assigned the OWNER role when creating a new team. */
+	ownerUserId: number | NewPlaceholderPlayer;
 	/** Owner transfer for an existing team (null when unchanged or when creating). */
-	ownerChange: { oldOwnerId: number; newOwnerId: number } | null;
+	ownerChange: {
+		oldOwnerId: number;
+		newOwnerId: number | NewPlaceholderPlayer;
+	} | null;
 	membersToAdd: number[];
 	membersToRemove: number[];
+	/** Created and added to the roster. */
+	newPlaceholders?: NewPlaceholderPlayer[];
+	/** Name changes of placeholder players already on the roster. */
+	placeholderRenames?: Array<{ userId: number; name: string }>;
 	inGameNameUpdates: Array<{ userId: number; inGameName: string }>;
 	/** Organizer-set names shown in every tournament. `null` clears the user's current one. */
 	tournamentNameUpdates: Array<{
@@ -375,6 +547,29 @@ export function upsertRegistration({
 			await replaceCounterpickMaps(trx, { tournamentTeamId: id, mapPool });
 		}
 
+		const placeholderIds = new Map<NewPlaceholderPlayer, number>();
+		for (const placeholder of newPlaceholders) {
+			placeholderIds.set(
+				placeholder,
+				(await insertPlaceholderPlayer(placeholder, trx)).id,
+			);
+		}
+		const resolveUserId = (member: number | NewPlaceholderPlayer) =>
+			typeof member === "number" ? member : placeholderIds.get(member)!;
+		const ownerId = resolveUserId(ownerUserId);
+		const membersToAdd = [...existingUsersToAdd, ...placeholderIds.values()];
+
+		for (const { userId, name: placeholderName } of placeholderRenames) {
+			await trx
+				.updateTable("User")
+				.set({ defaultName: placeholderName })
+				.where("User.id", "=", userId)
+				.where("User.isPlaceholder", "=", 1)
+				// shared by every test tournament, a rename would show in all of them
+				.where("User.isFakePlayer", "=", 0)
+				.execute();
+		}
+
 		for (const userId of membersToRemove) {
 			await TournamentAuditLogRepository.insert(
 				{
@@ -411,7 +606,7 @@ export function upsertRegistration({
 				>
 			> = [];
 			for (const userId of membersToAdd) {
-				const isOwner = isNew && userId === ownerUserId;
+				const isOwner = isNew && userId === ownerId;
 				members.push({
 					tournamentTeamId: id,
 					userId,
@@ -432,9 +627,7 @@ export function upsertRegistration({
 				await TournamentAuditLogRepository.insert(
 					{
 						type:
-							isNew && userId === ownerUserId
-								? "TEAM_REGISTERED"
-								: "MEMBER_ADDED",
+							isNew && userId === ownerId ? "TEAM_REGISTERED" : "MEMBER_ADDED",
 						tournamentTeamId: id,
 						subjectUserId: userId,
 					},
@@ -456,7 +649,11 @@ export function upsertRegistration({
 				.updateTable("TournamentTeamMember")
 				.set({ role: "OWNER" })
 				.where("TournamentTeamMember.tournamentTeamId", "=", id)
-				.where("TournamentTeamMember.userId", "=", ownerChange.newOwnerId)
+				.where(
+					"TournamentTeamMember.userId",
+					"=",
+					resolveUserId(ownerChange.newOwnerId),
+				)
 				.execute();
 		}
 
@@ -485,13 +682,14 @@ export function upsertRegistration({
 			tournamentName: string | null;
 		}> = [];
 		for (const { userId, tournamentName } of tournamentNameUpdates) {
-			const { tournamentName: previousTournamentName } = await trx
+			const { tournamentName: previousTournamentName, isFakePlayer } = await trx
 				.selectFrom("User")
-				.select("User.tournamentName")
+				.select(["User.tournamentName", "User.isFakePlayer"])
 				.where("User.id", "=", userId)
 				.executeTakeFirstOrThrow();
 
-			if (previousTournamentName === tournamentName) continue;
+			// shared by every test tournament, a name would show in all of them
+			if (isFakePlayer || previousTournamentName === tournamentName) continue;
 
 			await trx
 				.updateTable("User")
@@ -782,20 +980,9 @@ export function checkOut({
 	});
 }
 
-export function dropOut({
-	tournamentTeamId,
-	previewBracketIdxs,
-}: {
-	tournamentTeamId: number;
-	previewBracketIdxs: number[];
-}) {
+/** Check-ins are kept so {@link undoDropOut} restores them, the brackets leave dropped teams out on their own. */
+export function dropOut(tournamentTeamId: number) {
 	return db.transaction().execute(async (trx) => {
-		await trx
-			.deleteFrom("TournamentTeamCheckIn")
-			.where("tournamentTeamId", "=", tournamentTeamId)
-			.where("TournamentTeamCheckIn.bracketIdx", "in", previewBracketIdxs)
-			.execute();
-
 		await trx
 			.updateTable("TournamentTeam")
 			.set({
@@ -944,6 +1131,53 @@ export function deleteById(tournamentTeamId: number): Promise<number[]> {
 			.execute();
 
 		return roomsChangedUserIds;
+	});
+}
+
+/** Deletes the tournament's fake teams, the ones whose every member is a fake player (`User.isFakePlayer`). Resolves to how many were deleted. */
+export function deleteFakeTeams(tournamentId: number) {
+	return db.transaction().execute(async (trx) => {
+		const teams = await trx
+			.selectFrom("TournamentTeam")
+			.select("TournamentTeam.id")
+			.where("TournamentTeam.tournamentId", "=", tournamentId)
+			.where("TournamentTeam.isPlaceholder", "=", 0)
+			.where(({ exists, not, selectFrom }) =>
+				not(
+					exists(
+						selectFrom("TournamentTeamMember")
+							.innerJoin("User", "User.id", "TournamentTeamMember.userId")
+							.select("TournamentTeamMember.userId")
+							.whereRef(
+								"TournamentTeamMember.tournamentTeamId",
+								"=",
+								"TournamentTeam.id",
+							)
+							.where("User.isFakePlayer", "=", 0),
+					),
+				),
+			)
+			.execute();
+
+		for (const team of teams) {
+			await TournamentAuditLogRepository.insert(
+				{ type: "TEAM_UNREGISTERED", tournamentTeamId: team.id },
+				trx,
+			);
+		}
+
+		if (teams.length > 0) {
+			await trx
+				.deleteFrom("TournamentTeam")
+				.where(
+					"TournamentTeam.id",
+					"in",
+					teams.map((team) => team.id),
+				)
+				.execute();
+		}
+
+		return teams.length;
 	});
 }
 

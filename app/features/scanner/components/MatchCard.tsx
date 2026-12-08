@@ -37,12 +37,15 @@ import {
 	SENDOU_INK_DISCORD_URL,
 } from "~/utils/urls";
 import { clipCovers } from "../core/clips/scoring";
-import {
-	DEATH_EVENT_TYPE,
-	type DeathData,
-} from "../core/detectors/death/index";
+import { DEATH_EVENT_TYPE } from "../core/detectors/death/index";
 import { formatClock, formatPosition } from "../core/format";
-import { lobbyLabel, modeLabel, stageLabel, weaponLabel } from "../core/labels";
+import {
+	clipChipLabel,
+	lobbyLabel,
+	modeLabel,
+	stageLabel,
+	weaponLabel,
+} from "../core/labels";
 import type { BuiltMatch } from "../core/match-builder";
 import type {
 	ScannerMatch,
@@ -60,7 +63,12 @@ import {
 } from "./game-timeline-view";
 import styles from "./MatchCard.module.css";
 import { matchZip } from "./match-zip";
-import type { GetFrame, ScanEvent, SessionKind } from "./session-data";
+import type {
+	GetFrame,
+	GetScanLog,
+	ScanEvent,
+	SessionKind,
+} from "./session-data";
 import { type UploadState, UploadStatusButton } from "./UploadStatus";
 
 /** the game score a knockout wins at */
@@ -103,6 +111,7 @@ export function MatchCard({
 	coachHref,
 	onPlayClip,
 	getFrame,
+	getScanLog,
 }: {
 	built: BuiltMatch<ScanEvent>;
 	/** 1-based position in the session, oldest first */
@@ -122,6 +131,8 @@ export function MatchCard({
 	coachHref: string | null;
 	onPlayClip: (clip: ScannerClip) => void;
 	getFrame: (event: ScanEvent) => GetFrame | undefined;
+	/** the log of the scan the game came from, for its Game data; absent where scans keep none (live) */
+	getScanLog?: GetScanLog;
 }) {
 	const { match } = built;
 	const [expanded, setExpanded] = useState(false);
@@ -204,7 +215,7 @@ export function MatchCard({
 									onClick={() => onPlayClip(clip)}
 								>
 									<Play size={11} aria-hidden />
-									{clip.kills}k
+									{clipChipLabel(clip)}
 									{clip.time !== null
 										? ` · ${formatClock(elapsed(match.mode, clip.time))}`
 										: null}
@@ -269,6 +280,7 @@ export function MatchCard({
 				built={built}
 				clips={clips}
 				getFrame={getFrame}
+				getScanLog={getScanLog}
 				fileName={`scanner-${scannedAt !== undefined ? new Date(scannedAt).toISOString().slice(0, 10) : kind}-game-${number}.zip`}
 			/>
 		</div>
@@ -489,7 +501,7 @@ function DeathsAndKills({
 	const deaths: DeathRow[] = built.sources
 		.filter((event) => event.type === DEATH_EVENT_TYPE)
 		.map((event) => {
-			const data = event.data as DeathData;
+			const { data } = event;
 			return {
 				t: event.t,
 				timeLeft: matchClockAt(match, event.t),
@@ -683,18 +695,23 @@ function ReportData({
 	built,
 	clips,
 	getFrame,
+	getScanLog,
 	fileName,
 }: {
 	built: BuiltMatch<ScanEvent>;
 	clips: readonly ScannerClip[];
 	getFrame: (event: ScanEvent) => GetFrame | undefined;
+	getScanLog?: GetScanLog;
 	fileName: string;
 }) {
 	const [zipping, setZipping] = useState(false);
 
 	const download = async () => {
 		setZipping(true);
-		await matchZip(built, getFrame, clips)
+		// the frames and reads are worth sending without the log
+		await (getScanLog?.() ?? Promise.resolve(undefined))
+			.catch(() => undefined)
+			.then((scanLog) => matchZip(built, getFrame, clips, scanLog))
 			.then((zip) =>
 				downloadBlob(
 					fileName,

@@ -7,7 +7,8 @@ export const UNIT_TEST_EXCLUDE = [
 	...configDefaults.exclude,
 	"e2e/**",
 	"**/*.browser.test.{ts,tsx}",
-	// golden-file suites live in vitest.scanner.config.ts; tests/logic/ needs no fixtures so stays here
+	"**/*.heavy.test.{ts,tsx}",
+	// golden-file suites live in vitest.heavy.config.ts; tests/logic/ needs no fixtures so stays here
 	"app/features/scanner/tests/*.test.{ts,tsx}",
 ];
 
@@ -21,7 +22,8 @@ export const MODULE_MOCKING_TEST_FILES = fs
 		exclude: (file) =>
 			file === "node_modules" || file === ".git" || file === "build",
 	})
-	.filter((file) => !file.includes(".browser.test."))
+	.map((file) => file.replaceAll("\\", "/"))
+	.filter((file) => !/\.(browser|heavy)\.test\./.test(file))
 	.filter((file) =>
 		/\bvi\.(mock|doMock)\(/.test(fs.readFileSync(file, "utf8")),
 	);
@@ -52,6 +54,12 @@ export function unitProjectConfig({
 			restoreMocks: true,
 			unstubEnvs: true,
 			unstubGlobals: true,
+			deps: {
+				optimizer: {
+					// its 300 file barrel takes ~0.3s to load, paid again by every worker and isolated file
+					ssr: { enabled: true, include: ["date-fns"] },
+				},
+			},
 		},
 		resolve: {
 			tsconfigPaths: true,

@@ -10,26 +10,42 @@ import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { FormField } from "./FormField";
 import {
+	addressSearchOptional,
 	array,
 	checkboxGroup,
 	datetime,
+	datetimeOptional,
+	dualSelectOptional,
 	fieldset,
+	image,
+	mapPoolOptional,
 	radioGroup,
 	select,
 	selectDynamic,
 	selectOptional,
+	stageSelect,
+	subWeaponSelect,
+	teamSearchOptional,
 	textArea,
 	textAreaOptional,
 	textField,
 	textFieldOptional,
 	timeRangeOptional,
 	toggle as toggleField,
+	tournamentSearchOptional,
 	userSearch,
+	weaponPool,
+	weaponSelect,
 } from "./fields";
 import { FormStep, SendouForm, useFormFieldContext } from "./SendouForm";
-import type { ArrayItemRenderContext, FormObjectSchema } from "./types";
+import type {
+	ArrayItemRenderContext,
+	FormObjectSchema,
+	FormTimeZone,
+} from "./types";
 
-let mockFetcherData: { fieldErrors?: Record<string, string> } | undefined;
+let mockFetcherData: unknown;
+const mockFetcherSubmit = vi.fn();
 
 /** `fieldset` registers its metadata onto the object it is handed, so anything nested needs a fresh one. */
 const singleTextField = () =>
@@ -96,7 +112,7 @@ vi.mock("react-router", async () => {
 				return mockFetcherData;
 			},
 			state: "idle",
-			submit: vi.fn(),
+			submit: mockFetcherSubmit,
 			load: vi.fn(),
 		}),
 	};
@@ -142,6 +158,7 @@ function renderForm(
 describe("SendouForm", () => {
 	beforeEach(() => {
 		mockFetcherData = undefined;
+		mockFetcherSubmit.mockClear();
 	});
 
 	describe("basic form rendering", () => {
@@ -283,6 +300,146 @@ describe("SendouForm", () => {
 			await expect
 				.element(screen.getByText("Date is incomplete or doesn't exist"))
 				.toBeVisible();
+		});
+	});
+
+	describe("datetime field with a time zone", () => {
+		// 10:00 in Chicago, whatever zone the test browser runs in
+		const CHICAGO_TEN_AM = new Date("2026-11-20T16:00:00.000Z");
+
+		const zonedSchema = () =>
+			v.object({
+				zone: textFieldOptional({ label: "labels.name", maxLength: 100 }),
+				startTime: datetime({ label: "labels.startTime" }),
+				brackets: array({
+					label: "labels.brackets",
+					max: 3,
+					field: fieldset({
+						fields: v.object({
+							startTime: datetimeOptional({ label: "labels.startTime" }),
+						}),
+					}),
+				}),
+			});
+
+		const renderZonedForm = async (
+			timeZone: FormTimeZone,
+			{ withOnApply = true }: { withOnApply?: boolean } = {},
+		) => {
+			const onApply = vi.fn();
+			const router = createMemoryRouter(
+				[
+					{
+						path: "/",
+						element: (
+							<SendouForm
+								schema={zonedSchema()}
+								defaultValues={{
+									zone: "America/Chicago",
+									startTime: CHICAGO_TEN_AM,
+									brackets: [{ startTime: CHICAGO_TEN_AM }],
+								}}
+								timeZone={timeZone}
+								onApply={withOnApply ? onApply : undefined}
+							>
+								<FormField name="zone" />
+								<FormField name="startTime" />
+							</SendouForm>
+						),
+					},
+				],
+				{ initialEntries: ["/"] },
+			);
+
+			const screen = await render(<RouterProvider router={router} />);
+			return { screen, onApply };
+		};
+
+		test("shows the wall-clock time of the form's time zone", async () => {
+			const { screen } = await renderZonedForm("America/Chicago");
+
+			await expect
+				.element(screen.getByLabelText("Start time"))
+				.toHaveValue("2026-11-20T10:00");
+		});
+
+		test("submits instants in the form's time zone, nested fields too", async () => {
+			const { screen, onApply } = await renderZonedForm("America/Chicago");
+
+			await screen.getByRole("button", { name: "Submit" }).click();
+
+			const values = onApply.mock.calls[0][0];
+			expect(values.startTime.toISOString()).toBe(CHICAGO_TEN_AM.toISOString());
+			expect(values.brackets[0].startTime.toISOString()).toBe(
+				CHICAGO_TEN_AM.toISOString(),
+			);
+		});
+
+		test("sends instants in the form's time zone to the server", async () => {
+			const { screen } = await renderZonedForm("America/Chicago", {
+				withOnApply: false,
+			});
+
+			await screen.getByRole("button", { name: "Submit" }).click();
+
+			const submitted = mockFetcherSubmit.mock.calls[0][0];
+			expect(submitted.startTime.toISOString()).toBe(
+				CHICAGO_TEN_AM.toISOString(),
+			);
+			expect(submitted.brackets[0].startTime.toISOString()).toBe(
+				CHICAGO_TEN_AM.toISOString(),
+			);
+		});
+
+		test("keeps a venue time that falls in the browser's spring-forward hour", async () => {
+			const { screen, onApply } = await renderZonedForm("America/Chicago");
+
+			// 03:30 doesn't exist on this day in e.g. Europe/Helsinki
+			await userEvent.fill(
+				screen.getByLabelText("Start time").element(),
+				"2026-03-29T03:30",
+			);
+			await expect
+				.element(screen.getByLabelText("Start time"))
+				.toHaveValue("2026-03-29T03:30");
+			await screen.getByRole("button", { name: "Submit" }).click();
+
+			expect(onApply.mock.calls[0][0].startTime.toISOString()).toBe(
+				"2026-03-29T08:30:00.000Z",
+			);
+		});
+
+		test("reads the times in the browser's zone when the zone resolves to none", async () => {
+			const { screen, onApply } = await renderZonedForm(() => null);
+
+			await userEvent.fill(
+				screen.getByLabelText("Start time").element(),
+				"2026-11-20T10:00",
+			);
+			await screen.getByRole("button", { name: "Submit" }).click();
+
+			expect(onApply.mock.calls[0][0].startTime).toEqual(
+				new Date(2026, 10, 20, 10, 0),
+			);
+		});
+
+		test("keeps the typed wall-clock time when the time zone changes", async () => {
+			const { screen, onApply } = await renderZonedForm(
+				(values) => values.zone as string,
+			);
+
+			await userEvent.fill(
+				screen.getByLabelText("Name").element(),
+				"Asia/Tokyo",
+			);
+			await expect
+				.element(screen.getByLabelText("Start time"))
+				.toHaveValue("2026-11-20T10:00");
+			await screen.getByRole("button", { name: "Submit" }).click();
+
+			expect(onApply.mock.calls[0][0].startTime.toISOString()).toBe(
+				"2026-11-20T01:00:00.000Z",
+			);
 		});
 	});
 
@@ -783,6 +940,23 @@ describe("SendouForm", () => {
 			const fallbackError = screen.getByTestId("fallback-form-error");
 			await expect.element(fallbackError).not.toBeInTheDocument();
 		});
+
+		test("does not show fallback error for an error of an array as a whole", async () => {
+			mockFetcherData = {
+				fieldErrors: { members: "forms:errors.required" },
+			};
+
+			const screen = await renderForm(FIELDSET_ARRAY, {
+				defaultValues: { members: [{ name: "Alice" }] },
+			});
+
+			await expect
+				.element(screen.getByText("This field is required"))
+				.toBeVisible();
+			await expect
+				.element(screen.getByTestId("fallback-form-error"))
+				.not.toBeInTheDocument();
+		});
 	});
 
 	describe("time range field", () => {
@@ -948,6 +1122,213 @@ describe("SendouForm", () => {
 			await expect
 				.element(screen.getByText("This field is required").nth(1))
 				.toBeVisible();
+		});
+	});
+
+	describe("address search field", () => {
+		const ADDRESS_SEARCH = v.object({
+			venue: addressSearchOptional({ label: "labels.venueAddress" }),
+		});
+		const OAKLAND_ADDRESS =
+			"550 10th Street, 94607 Oakland, California, United States";
+
+		test("shows the picked place's address in the trigger, not its name", async () => {
+			mockFetcherData = {
+				query: "oakland",
+				results: [
+					{
+						id: 0,
+						name: `Oakland Convention Center, ${OAKLAND_ADDRESS}`,
+						placeName: "Oakland Convention Center",
+						address: OAKLAND_ADDRESS,
+						city: "Oakland",
+						countryCode: "US",
+						latitude: 37.8013,
+						longitude: -122.2768,
+						timezone: "America/Los_Angeles",
+					},
+				],
+			};
+			const screen = await renderForm(ADDRESS_SEARCH);
+
+			await userEvent.click(screen.getByLabelText("Venue address"));
+			await userEvent.type(
+				screen.getByTestId("address-search-input"),
+				"oakland",
+			);
+			await userEvent.click(screen.getByTestId("address-search-item"));
+
+			const trigger = screen.getByLabelText("Venue address");
+			// the hidden second line of the item holds the address too
+			await expect
+				.element(trigger.getByText(OAKLAND_ADDRESS).first())
+				.toBeVisible();
+			await expect
+				.element(trigger.getByText("Oakland Convention Center"))
+				.not.toBeVisible();
+		});
+
+		const OAKLAND_VALUE = {
+			address: OAKLAND_ADDRESS,
+			city: "Oakland",
+			countryCode: "US",
+			latitude: 37.8013,
+			longitude: -122.2768,
+		};
+
+		const renderAddressForm = async (
+			defaultValues?: Record<string, unknown>,
+		) => {
+			const onApply = vi.fn();
+			const router = createMemoryRouter(
+				[
+					{
+						path: "/",
+						element: (
+							<SendouForm
+								schema={ADDRESS_SEARCH}
+								defaultValues={defaultValues}
+								onApply={onApply}
+							>
+								<FormField name="venue" />
+							</SendouForm>
+						),
+					},
+				],
+				{ initialEntries: ["/"] },
+			);
+			const screen = await render(<RouterProvider router={router} />);
+
+			return { screen, onApply };
+		};
+
+		test("shows results for a query cut to the longest one searched", async () => {
+			const longQuery = "oakland ".repeat(40).trim();
+			mockFetcherData = {
+				query: longQuery.slice(0, 200),
+				results: [
+					{
+						id: 0,
+						name: OAKLAND_ADDRESS,
+						placeName: null,
+						address: OAKLAND_ADDRESS,
+						city: "Oakland",
+						countryCode: "US",
+						latitude: 37.8013,
+						longitude: -122.2768,
+						timezone: "America/Los_Angeles",
+					},
+				],
+			};
+			const screen = await renderForm(ADDRESS_SEARCH);
+
+			await userEvent.click(screen.getByLabelText("Venue address"));
+			await userEvent.fill(
+				screen.getByTestId("address-search-input"),
+				longQuery,
+			);
+
+			await expect
+				.element(screen.getByTestId("address-search-item"))
+				.toBeVisible();
+		});
+
+		test("leaves the address empty while one entered by hand is incomplete", async () => {
+			const { screen, onApply } = await renderAddressForm();
+
+			await userEvent.click(screen.getByTestId("address-entry-mode-button"));
+			await userEvent.type(
+				screen.getByLabelText("Venue address"),
+				"1 Main Street, Oakland",
+			);
+			await userEvent.type(
+				screen.getByLabelText("Coordinates"),
+				"37.8, -122.27",
+			);
+			await screen.getByRole("button", { name: "Submit" }).click();
+
+			expect(onApply).toHaveBeenCalledWith({ venue: null });
+		});
+
+		test("ties the address's error to the address input entered by hand", async () => {
+			mockFetcherData = {
+				fieldErrors: { venue: "forms:errors.required" },
+			};
+			const { screen } = await renderAddressForm();
+
+			await userEvent.click(screen.getByTestId("address-entry-mode-button"));
+
+			const address = screen.getByLabelText("Venue address");
+			await expect
+				.element(address)
+				.toHaveAccessibleDescription(
+					"This field is required Street, postcode and city, as you want it shown",
+				);
+			await expect.element(address).toHaveAttribute("aria-invalid", "true");
+		});
+
+		test("shows an address entered by hand as the search's selection", async () => {
+			const { screen } = await renderAddressForm({ venue: OAKLAND_VALUE });
+
+			await userEvent.click(screen.getByTestId("address-entry-mode-button"));
+			const address = screen.getByLabelText("Venue address");
+			await userEvent.clear(address);
+			await userEvent.type(address, "1 Main Street, Oakland");
+			await userEvent.click(screen.getByTestId("address-entry-mode-button"));
+
+			await expect
+				.element(
+					screen
+						.getByLabelText("Venue address")
+						.getByText("1 Main Street, Oakland")
+						.first(),
+				)
+				.toBeVisible();
+		});
+
+		test("tells when the search is unavailable", async () => {
+			mockFetcherData = { query: "oakland", results: [], isUnavailable: true };
+			const screen = await renderForm(ADDRESS_SEARCH);
+
+			await userEvent.click(screen.getByLabelText("Venue address"));
+			await userEvent.type(
+				screen.getByTestId("address-search-input"),
+				"oakland",
+			);
+
+			await expect
+				.element(screen.getByText(/address search isn't available/))
+				.toBeVisible();
+		});
+
+		test("edits the address by hand, starting from the current one", async () => {
+			const { screen, onApply } = await renderAddressForm({
+				venue: OAKLAND_VALUE,
+			});
+
+			await userEvent.click(screen.getByTestId("address-entry-mode-button"));
+			await expect
+				.element(screen.getByLabelText("Venue address"))
+				.toHaveValue(OAKLAND_ADDRESS);
+			const coordinates = screen.getByLabelText("Coordinates");
+			await userEvent.clear(coordinates);
+			await userEvent.type(coordinates, "37.8, nope");
+			await expect
+				.element(screen.getByText(/Write the coordinates as latitude/))
+				.toBeVisible();
+			await userEvent.clear(coordinates);
+			await userEvent.type(coordinates, "37.8, -122.27");
+			await screen.getByRole("button", { name: "Submit" }).click();
+
+			expect(onApply).toHaveBeenCalledWith({
+				venue: {
+					address: OAKLAND_ADDRESS,
+					city: "Oakland",
+					countryCode: "US",
+					latitude: 37.8,
+					longitude: -122.27,
+				},
+			});
 		});
 	});
 
@@ -1906,6 +2287,223 @@ describe("SendouForm", () => {
 			await expect.element(screen.getByLabelText("Bio")).toBeVisible();
 			await expect
 				.element(screen.getByText("This field is required"))
+				.toBeVisible();
+		});
+	});
+
+	describe("accessibility wiring", () => {
+		const everyFieldType = () =>
+			v.object({
+				name: textField({ label: "labels.name", maxLength: 100 }),
+				text: textArea({ label: "labels.text", maxLength: 100 }),
+				vc: radioGroup({
+					label: "labels.voiceChat",
+					items: [
+						{ label: "options.voiceChat.yes", value: "YES" },
+						{ label: "options.voiceChat.no", value: "NO" },
+					],
+				}),
+				modes: checkboxGroup({
+					label: "labels.buildModes",
+					items: [{ label: "modes.TW", value: "TW" }],
+					minLength: 1,
+				}),
+				noScreen: toggleField({ label: "labels.noScreen" }),
+				startTime: datetime({ label: "labels.startTime" }),
+				times: timeRangeOptional({
+					label: "labels.weekdayTimes",
+					startLabel: "labels.start",
+					endLabel: "labels.end",
+				}),
+				weapon: weaponSelect({ label: "labels.weapon" }),
+				subWeapon: subWeaponSelect({ label: "labels.subWeapon" }),
+				favoriteStage: stageSelect({ label: "labels.favoriteStage" }),
+				weaponPool: weaponPool({
+					label: "labels.weaponPool",
+					maxCount: 5,
+					minCount: 1,
+				}),
+				user: userSearch({ label: "labels.user" }),
+				member: fieldset({
+					label: "labels.teamEditor",
+					fields: singleTextField(),
+				}),
+				urls: array({
+					label: "labels.urls",
+					min: 0,
+					max: 5,
+					field: textField({ maxLength: 100 }),
+				}),
+			});
+
+		const clockFormatItems = [
+			{ label: "options.clockFormat.auto", value: "auto" },
+			{ label: "options.clockFormat.24h", value: "24h" },
+		] as const;
+
+		/** Always failing dual select, so the form has an error to point at. */
+		const dualSelectInError = () =>
+			dualSelectOptional({
+				fields: [
+					{ label: "labels.start", items: [...clockFormatItems] },
+					{ label: "labels.end", items: [...clockFormatItems] },
+				],
+				validate: { func: () => false, message: "errors.required" },
+			});
+
+		const moreFieldTypes = () =>
+			v.object({
+				format: select({
+					label: "labels.clockFormat",
+					items: [...clockFormatItems],
+				}),
+				searchableFormat: select({
+					label: "labels.clockFormat",
+					items: [...clockFormatItems],
+					searchable: true,
+				}),
+				range: dualSelectInError(),
+				mapPool: mapPoolOptional({ label: "labels.mapPool" }),
+				logo: image({ label: "labels.logo" }),
+				team: teamSearchOptional({ label: "labels.regTeam" }),
+				tournament: tournamentSearchOptional({
+					label: "labels.regImportSourceTournament",
+				}),
+				venue: addressSearchOptional({ label: "labels.venueAddress" }),
+			});
+
+		test.each([
+			{ why: "first set", schema: everyFieldType },
+			{ why: "second set", schema: moreFieldTypes },
+		])(
+			"every label and aria reference points at an element on the page ($why of field types)",
+			async ({ schema }) => {
+				const screen = await renderForm(schema());
+				await screen.getByRole("button", { name: "Submit" }).click();
+				await expect
+					.element(screen.getByText("This field is required").first())
+					.toBeVisible();
+
+				const missingIds: string[] = [];
+				for (const label of screen.container.querySelectorAll("label[for]")) {
+					const id = label.getAttribute("for")!;
+					if (!document.getElementById(id)) missingIds.push(`for=${id}`);
+				}
+				for (const attribute of [
+					"aria-labelledby",
+					"aria-describedby",
+					"aria-errormessage",
+				]) {
+					for (const element of screen.container.querySelectorAll(
+						`[${attribute}]`,
+					)) {
+						for (const id of element.getAttribute(attribute)!.split(" ")) {
+							if (!document.getElementById(id)) {
+								missingIds.push(`${attribute}=${id}`);
+							}
+						}
+					}
+				}
+
+				expect(missingIds).toEqual([]);
+			},
+		);
+
+		test.each([
+			{
+				why: "checkbox group",
+				schema: () => CHECKBOX_GROUP,
+				control: "group",
+				name: "Modes *",
+			},
+			{
+				why: "weapon select",
+				schema: () =>
+					v.object({ weapon: weaponSelect({ label: "labels.weapon" }) }),
+				control: "button",
+				name: "Weapon * Select a weapon",
+			},
+			{
+				why: "dual select",
+				schema: () => v.object({ range: dualSelectInError() }),
+				control: "combobox",
+				name: "Start",
+			},
+			{
+				why: "weapon pool",
+				schema: () =>
+					v.object({
+						weaponPool: weaponPool({
+							label: "labels.weaponPool",
+							maxCount: 5,
+							minCount: 1,
+						}),
+					}),
+				control: "button",
+				name: "Weapon pool Select a weapon",
+			},
+			{
+				why: "user search",
+				schema: () => v.object({ user: userSearch({ label: "labels.user" }) }),
+				control: "button",
+				name: "User * User search",
+			},
+		] as const)(
+			"describes the $why by its error once submitted",
+			async ({ schema, control, name }) => {
+				const screen = await renderForm(schema());
+
+				await screen.getByRole("button", { name: "Submit" }).click();
+				await expect
+					.poll(() => screen.container.querySelector('[id$="-error"]'))
+					.toBeInTheDocument();
+				const errorText =
+					screen.container.querySelector('[id$="-error"]')!.textContent!;
+
+				await expect
+					.element(screen.getByRole(control, { name, exact: true }))
+					.toHaveAccessibleDescription(errorText);
+			},
+		);
+
+		test("marks each checkbox of a group in error invalid", async () => {
+			const screen = await renderForm(CHECKBOX_GROUP);
+
+			await screen.getByRole("button", { name: "Submit" }).click();
+
+			await expect
+				.element(screen.getByLabelText("Turf War"))
+				.toHaveAttribute("aria-invalid", "true");
+		});
+
+		test("names the radio group by its label", async () => {
+			const screen = await renderForm(
+				v.object({
+					vc: radioGroup({
+						label: "labels.voiceChat",
+						items: [{ label: "options.voiceChat.yes", value: "YES" }],
+					}),
+				}),
+			);
+
+			await expect
+				.element(screen.getByRole("radiogroup", { name: "Can voice chat *" }))
+				.toBeVisible();
+		});
+
+		test("names a select by its label and the picked option", async () => {
+			const screen = await renderForm(
+				v.object({ weapon: weaponSelect({ label: "labels.weapon" }) }),
+				{ defaultValues: { weapon: 40 } },
+			);
+
+			await expect
+				.element(
+					screen.getByRole("button", {
+						name: "Weapon * Splattershot",
+						exact: true,
+					}),
+				)
 				.toBeVisible();
 		});
 	});

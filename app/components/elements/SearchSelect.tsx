@@ -3,10 +3,19 @@ import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { smallImageUrl } from "~/utils/urls";
 import styles from "./SearchSelect.module.css";
-import { SendouSelect, SendouSelectItem } from "./Select";
+import {
+	type SelectFieldAriaProps,
+	SendouSelect,
+	SendouSelectItem,
+} from "./Select";
 import type { EntitySearch } from "./useEntitySearch";
 
 const PLACEHOLDER_TEXTS = {
+	addressSearch: {
+		placeholder: "common:forms.addressSearch.placeholder",
+		noResults: "common:forms.addressSearch.noResults",
+		unavailable: "common:forms.addressSearch.unavailable",
+	},
 	organizationSearch: {
 		placeholder: "common:forms.organizationSearch.placeholder",
 		noResults: "common:forms.organizationSearch.noResults",
@@ -26,7 +35,7 @@ const PLACEHOLDER_TEXTS = {
 } as const;
 
 /** Field props the entity search components (`UserSearch`, `TeamSearch`, ...) pass straight through. */
-export interface SearchSelectFieldProps {
+export interface SearchSelectFieldProps extends SelectFieldAriaProps {
 	name?: string;
 	label?: string;
 	isRequired?: boolean;
@@ -63,6 +72,7 @@ export function SearchSelect<TItem extends { id: number; name: string }>({
 	className,
 	onBlur,
 	"data-testid": testId,
+	...ariaProps
 }: SearchSelectProps<TItem>) {
 	return (
 		<SendouSelect
@@ -76,12 +86,13 @@ export function SearchSelect<TItem extends { id: number; name: string }>({
 			data-testid={testId}
 			selectedKey={search.selectedKey}
 			onSelectionChange={(key) => {
-				if (key != null) {
+				if (key !== null) {
 					search.onSelectionChange(Number(key));
 				}
 			}}
 			onOpenChange={search.onOpenChange}
 			aria-label={ariaLabel}
+			{...ariaProps}
 			searchInputValue={search.filterText}
 			onSearchInputChange={search.setFilterText}
 			search={{ testId: inputTestId, inputClassName: inputClassName ?? "" }}
@@ -103,10 +114,11 @@ function PlaceholderItem({
 	id,
 	i18nKey,
 }: {
-	id: "PLACEHOLDER" | "NO_RESULTS";
+	id: "PLACEHOLDER" | "NO_RESULTS" | "UNAVAILABLE";
 	i18nKey: keyof typeof PLACEHOLDER_TEXTS;
 }) {
 	const { t } = useTranslation(["common"]);
+	const texts = PLACEHOLDER_TEXTS[i18nKey];
 
 	return (
 		<SendouSelectItem
@@ -116,8 +128,10 @@ function PlaceholderItem({
 			className={styles.placeholder}
 		>
 			{id === "PLACEHOLDER"
-				? t(PLACEHOLDER_TEXTS[i18nKey].placeholder)
-				: t(PLACEHOLDER_TEXTS[i18nKey].noResults)}
+				? t(texts.placeholder)
+				: id === "UNAVAILABLE" && "unavailable" in texts
+					? t(texts.unavailable)
+					: t(texts.noResults)}
 		</SendouSelectItem>
 	);
 }
@@ -128,12 +142,18 @@ export function SearchSelectItem({
 	textValue,
 	testId,
 	leading,
+	isWide,
+	triggerText,
 	children,
 }: {
 	id: number;
 	textValue: string;
 	testId: string;
 	leading?: React.ReactNode;
+	/** The text takes the item's full width instead of a name's, e.g. for an address. */
+	isWide?: boolean;
+	/** Shown instead of the item's texts once it is the selection, e.g. an address over the place's name. */
+	triggerText?: string;
 	children: React.ReactNode;
 }) {
 	return (
@@ -144,7 +164,20 @@ export function SearchSelectItem({
 			data-testid={testId}
 		>
 			{leading}
-			<div className={styles.itemTextsContainer}>{children}</div>
+			<div
+				className={clsx(styles.itemTextsContainer, {
+					[styles.itemTextsContainerWide]: isWide,
+				})}
+			>
+				{triggerText ? (
+					<>
+						<span className={styles.triggerText}>{triggerText}</span>
+						<div className={styles.listTexts}>{children}</div>
+					</>
+				) : (
+					children
+				)}
+			</div>
 		</SendouSelectItem>
 	);
 }

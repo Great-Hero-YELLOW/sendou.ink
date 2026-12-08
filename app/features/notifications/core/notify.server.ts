@@ -3,6 +3,7 @@ import pLimit from "p-limit";
 import { type Urgency, WebPushError } from "web-push";
 import type { NotificationSubscription } from "~/db/tables-json";
 import * as ChatSystemMessage from "~/features/chat/ChatSystemMessage.server";
+import * as UserRepository from "~/features/user-page/UserRepository.server";
 import { IS_DEV_BUILD } from "~/utils/dev-build";
 import { IS_E2E_TEST_RUN } from "~/utils/e2e";
 import { toDBBoolean } from "~/utils/sql";
@@ -24,6 +25,7 @@ const NOTIFICATION_URGENCY: Record<Notification["type"], Urgency> = {
 	SQ_NEW_MATCH: "high",
 	SQ_READY_CHECK: "high",
 	TO_ADDED_TO_TEAM: "normal",
+	TO_TEAM_MEMBER_LEFT: "normal",
 	TO_BRACKET_STARTED: "high",
 	TO_CHECK_IN_OPENED: "high",
 	TO_TEST_CREATED: "normal",
@@ -46,8 +48,12 @@ const NOTIFICATION_URGENCY: Record<Notification["type"], Urgency> = {
 	TO_LEAGUE_TIMES_PROPOSED: "high",
 	TO_LEAGUE_MATCH_SCHEDULED: "high",
 	TO_LEAGUE_MATCH_STARTING_SOON: "high",
+	TO_MATCH_STATION_ASSIGNED: "high",
+	TO_MATCH_STATION_MOVED: "high",
 	SCRIM_AUTO_DELETED: "normal",
+	SCRIM_RELISTED: "normal",
 	COMMISSIONS_CLOSED: "normal",
+	NO_SCREEN_REENABLE: "normal",
 	FRIEND_REQUEST_RECEIVED: "normal",
 	TEAM_EVENT_ADDED: "normal",
 	SCHEDULE_TEAM_REMINDER: "normal",
@@ -75,6 +81,7 @@ export async function notify({
 	notification,
 	defaultSeenUserIds,
 	skipPushGracePeriod,
+	allowRepeats,
 }: {
 	userIds: Array<number>;
 	/** User ids that get the notification already marked as seen */
@@ -82,14 +89,24 @@ export async function notify({
 	notification: Notification;
 	/** Send push notifications right away and await them (used by the send-test-notification script) */
 	skipPushGracePeriod?: boolean;
+	/** Send it even when the same one went to the same users within the last hour, for a caller that keeps track of what it sent */
+	allowRepeats?: boolean;
 }) {
 	if (userIds.length === 0) {
 		return;
 	}
 
-	const dededuplicatedUserIds = Array.from(new Set(userIds));
+	const dededuplicatedUserIds = await UserRepository.filterOutPlaceholders(
+		Array.from(new Set(userIds)),
+	);
+	if (dededuplicatedUserIds.length === 0) {
+		return;
+	}
 
-	if (isNotificationAlreadySent(notification, dededuplicatedUserIds)) {
+	if (
+		!allowRepeats &&
+		isNotificationAlreadySent(notification, dededuplicatedUserIds)
+	) {
 		return;
 	}
 
@@ -258,7 +275,7 @@ function pushNotificationOptions(
 		title: t(`common:notifications.title.${notification.type}`),
 		body: t(
 			`common:notifications.text.${notification.type}`,
-			notificationMeta(notification),
+			notificationMeta(notification) ?? {},
 		),
 		icon: notification.pictureUrl ?? APP_ICON_URL,
 		data: { url: notificationLink(notification, recipient) },

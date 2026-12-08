@@ -10,6 +10,7 @@ import { Image, ModeImage } from "~/components/Image";
 import { LocaleTime } from "~/components/LocaleTime";
 import { TierPill } from "~/components/TierPill";
 import { BadgeDisplay } from "~/features/badges/components/BadgeDisplay";
+import * as Seasons from "~/features/mmr/core/Seasons";
 import type { TrophyModelLoaderData } from "~/features/trophies/routes/trophies.$id.model";
 import { useFormatDistanceToNow } from "~/hooks/intl/useFormatDistanceToNow";
 import { useHydrated } from "~/hooks/useHydrated";
@@ -51,6 +52,13 @@ export function TournamentCard({
 	const startDate = isShowcase
 		? databaseTimestampToDate(tournament.startsAt)
 		: null;
+	const rankedSeason = tournament.isRanked
+		? Seasons.current(
+				tournament.type === "showcase"
+					? databaseTimestampToDate(tournament.startsAt)
+					: new Date(tournament.at),
+			)
+		: null;
 
 	return (
 		<div
@@ -63,7 +71,7 @@ export function TournamentCard({
 			<Link
 				to={tournament.url}
 				className={clsx(styles.card, {
-					[styles.cardRanked]: tournament.isRanked === true,
+					[styles.cardRanked]: rankedSeason !== null,
 				})}
 			>
 				<div className="stack horizontal justify-between">
@@ -84,6 +92,7 @@ export function TournamentCard({
 							<span>{tournament.organization.name}</span>
 						</div>
 					) : null}
+					{rankedSeason ? <RankedSeasonCorner nth={rankedSeason.nth} /> : null}
 				</div>
 				<div
 					className={clsx(styles.nameRow, {
@@ -144,6 +153,7 @@ export function TournamentCard({
 				) : null}
 			</Link>
 			<div className="stack horizontal justify-between items-center">
+				{tournament.venue ? <LanChip venue={tournament.venue} /> : null}
 				{isShowcase &&
 				tournament.firstPlacers.length > 0 &&
 				isCensored(tournament.id) ? (
@@ -152,7 +162,7 @@ export function TournamentCard({
 				{isShowcase && "hasVods" in tournament && tournament.hasVods ? (
 					<div className={styles.vodIndicator}>📺 VODs</div>
 				) : null}
-				{modes ? <ModesRow modes={modes} /> : null}
+				{modes && !tournament.venue ? <ModesRow modes={modes} /> : null}
 				<div className={styles.pillsContainer}>
 					{tournament.trophyId !== null ||
 					(tournament.badges && tournament.badges.length > 0) ? (
@@ -170,6 +180,32 @@ export function TournamentCard({
 					) : null}
 				</div>
 			</div>
+		</div>
+	);
+}
+
+function RankedSeasonCorner({ nth }: { nth: number }) {
+	const { t } = useTranslation(["common"]);
+	const title = t("common:rankedSeason.title", { season: nth });
+
+	return (
+		<div className={styles.rankedSeasonCorner} title={title}>
+			<span aria-hidden>{t("common:rankedSeason.short", { season: nth })}</span>
+			<span className={styles.visuallyHidden}>{title}</span>
+		</div>
+	);
+}
+
+function LanChip({ venue }: { venue: NonNullable<CalendarEvent["venue"]> }) {
+	const { t } = useTranslation(["common"]);
+
+	return (
+		<div className={styles.lanChip} data-testid="lan-chip">
+			<span className={styles.lanChipText}>
+				{t("common:tag.name.LAN")}
+				{venue.city ? ` · ${venue.city}` : null}
+			</span>
+			<Flag tiny countryCode={venue.countryCode} />
 		</div>
 	);
 }
@@ -237,13 +273,20 @@ function TournamentFirstPlacerWithMembers({
 					</div>
 				</div>
 			</div>
-			<div className="text-xxs stack items-start mt-1">
+			<div
+				className={clsx(
+					styles.firstPlacersMembers,
+					"text-xxs stack items-start mt-1",
+				)}
+			>
 				{placer.members.map((member) => (
 					<div key={member.id} className="stack horizontal xs items-center">
 						{!censored && member.country ? (
 							<Flag tiny countryCode={member.country} />
 						) : null}
-						{censored ? "???" : member.username}{" "}
+						<span className="truncate">
+							{censored ? "???" : member.username}
+						</span>
 					</div>
 				))}
 				{!censored && placer.notShownMembersCount > 0 ? (
@@ -370,11 +413,11 @@ function PrizesPill({
 			}
 		>
 			{trophyId !== null ? (
-				trophyFetcher.data ? (
-					<Trophy model={trophyFetcher.data.model} />
-				) : (
-					<div className={styles.trophyLoading} aria-busy />
-				)
+				<div className={styles.trophySlot} aria-busy={!trophyFetcher.data}>
+					{trophyFetcher.data ? (
+						<Trophy model={trophyFetcher.data.model} />
+					) : null}
+				</div>
 			) : badges ? (
 				<BadgeDisplay badges={badges} showText={false} compact />
 			) : null}

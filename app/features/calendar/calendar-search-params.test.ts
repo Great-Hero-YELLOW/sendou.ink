@@ -1,4 +1,5 @@
-import { describe, test } from "vitest";
+import * as R from "remeda";
+import { describe, expect, test } from "vitest";
 import {
 	assertDecodesToDefault,
 	assertRoundTrips,
@@ -7,6 +8,8 @@ import {
 	calendarEventsSearchParams,
 	calendarNewSearchParams,
 	calendarSearchParams,
+	eventsFeedSearchParams,
+	venueSearchSearchParams,
 } from "./calendar-search-params";
 import * as CalendarEvent from "./core/CalendarEvent";
 
@@ -26,6 +29,7 @@ describe("calendarSearchParams", () => {
 			tagsExcluded: [[], ["MONEY"]],
 			isSendou: [false, true],
 			isRanked: [false, true],
+			hasTrophy: [false, true],
 			minTeamCount: [0, 16],
 			minTier: [1, 3, 9],
 			maxTier: [1, 5, 9],
@@ -37,6 +41,14 @@ describe("calendarSearchParams", () => {
 			month: [null, 0, 11],
 			year: [null, 2015, 2026, 2100],
 		});
+	});
+
+	test("a pristine URL decodes to the default filters", () => {
+		const parsed = calendarSearchParams.parse(new URLSearchParams());
+
+		expect(R.pick(parsed, [...CalendarEvent.FILTERS_KEYS])).toEqual(
+			CalendarEvent.defaultFilters(),
+		);
 	});
 
 	test("decodes garbage to defaults", () => {
@@ -99,6 +111,14 @@ describe("calendarEventsSearchParams", () => {
 	});
 });
 
+describe("eventsFeedSearchParams", () => {
+	test("round-trips", () => {
+		assertRoundTrips(eventsFeedSearchParams, {
+			token: ["", "V1StGXR8_Z5jdHi6B-myT"],
+		});
+	});
+});
+
 describe("calendarNewSearchParams", () => {
 	test("round-trips", () => {
 		assertRoundTrips(calendarNewSearchParams, {
@@ -120,5 +140,14 @@ describe("calendarNewSearchParams", () => {
 			["yes"],
 			[""],
 		]);
+	});
+});
+
+describe("venueSearchSearchParams", () => {
+	test("round-trips", () => {
+		assertRoundTrips(venueSearchSearchParams, {
+			q: ["", "austin convention center", "Messuaukio 1, Helsinki"],
+			tournamentId: [null, 1, 1234],
+		});
 	});
 });

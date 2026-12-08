@@ -1,4 +1,4 @@
-import { addHours, sub } from "date-fns";
+import { addHours } from "date-fns";
 import { type Insertable, type NotNull, type SqlBool, sql } from "kysely";
 import type { Tables, TablesInsertable } from "~/db/tables";
 import { actorId, actorIdOrNull } from "~/features/auth/core/user.server";
@@ -19,6 +19,7 @@ import {
 	isPublicNow,
 	jsonArrayFrom,
 	jsonBuildObject,
+	jsonObjectFrom,
 	mentionsAssociation,
 	tournamentLogoWithDefault,
 	visibleTo,
@@ -32,7 +33,12 @@ import * as Visibility from "../associations/core/Visibility";
 import * as Scrim from "./core/Scrim";
 import { SCRIM } from "./scrims-constants";
 import type { ScrimPost, ScrimPostUser } from "./scrims-types";
-import { getPostRequestCensor, parseLutiDiv } from "./scrims-utils";
+import {
+	getPostRequestCensor,
+	listedPostsCutoff,
+	parseLutiDiv,
+	relistedTimes,
+} from "./scrims-utils";
 
 const CHAT_ROOM_LIFESPAN_HOURS = 24;
 
@@ -259,15 +265,17 @@ function findMany({
 	viewerId: number | null;
 	associationId: number | null;
 }) {
-	const min = sub(new Date(), { hours: SCRIM.LISTED_HOURS_AFTER_START });
 	const now = databaseTimestampNow();
+	const listedSince = listedPostsCutoff();
+	const earliestListedWindowOpen = listedSince - SCRIM.MAX_TIME_RANGE_MS / 1000;
 
 	return baseFindQuery
 		.select((eb) =>
 			eb.not(isPublicNow({ entity: "ScrimPost", now })).as("isPrivate"),
 		)
 		.orderBy("startsAt", "asc")
-		.where("ScrimPost.startsAt", ">=", dateToDatabaseTimestamp(min))
+		.where("ScrimPost.startsAt", ">=", earliestListedWindowOpen)
+		.where(bookedStartsAt, ">=", listedSince)
 		.where((eb) => {
 			const visible = visibleTo({ entity: "ScrimPost", viewerId, now });
 			if (viewerId === null) {
@@ -521,6 +529,89 @@ export async function findAllRelevant(
 	return mapped.map(getPostRequestCensor(userId));
 }
 
+/**
+ * Open posts (not canceled, nothing accepted) of others the user may see that are playable now or by `startsBefore`:
+ * starting by then and their start or time range not over, "looking now" posts for as long as the scrims page lists
+ * them. Soonest start first. `owner` is the post's owner, standing in for a pickup without a team.
+ */
+export async function findAllOpenStartingBefore({
+	userId,
+	startsBefore,
+	limit,
+}: {
+	userId: number;
+	startsBefore: number;
+	limit: number;
+}) {
+	const now = databaseTimestampNow();
+	const listedFrom = listedPostsCutoff();
+
+	const rows = await db
+		.selectFrom("ScrimPost")
+		.leftJoin("Team", "ScrimPost.teamId", "Team.id")
+		.leftJoin("UserSubmittedImage", "Team.avatarImgId", "UserSubmittedImage.id")
+		.select((eb) => [
+			"ScrimPost.id",
+			"ScrimPost.startsAt",
+			"Team.name as teamName",
+			concatUserSubmittedImagePrefix(eb.ref("UserSubmittedImage.url")).as(
+				"teamAvatarUrl",
+			),
+			jsonObjectFrom(
+				eb
+					.selectFrom("ScrimPostUser")
+					.innerJoin("User", "ScrimPostUser.userId", "User.id")
+					.select((userEb) => commonUserSelect(userEb))
+					.whereRef("ScrimPostUser.scrimPostId", "=", "ScrimPost.id")
+					.orderBy("ScrimPostUser.isOwner", "desc")
+					.limit(1),
+			).as("owner"),
+		])
+		.where("ScrimPost.canceledAt", "is", null)
+		.where("ScrimPost.startsAt", ">=", listedFrom)
+		.where("ScrimPost.startsAt", "<=", startsBefore)
+		.where((eb) =>
+			eb.or([
+				eb(
+					eb.fn.coalesce("ScrimPost.rangeEndsAt", "ScrimPost.startsAt"),
+					">",
+					now,
+				),
+				eb("ScrimPost.isScheduledForFuture", "=", 0),
+			]),
+		)
+		.where(visibleTo({ entity: "ScrimPost", viewerId: userId, now }))
+		.where((eb) =>
+			eb.not(
+				eb.or([
+					eb.exists(
+						eb
+							.selectFrom("ScrimPostRequest")
+							.select("ScrimPostRequest.id")
+							.whereRef("ScrimPostRequest.scrimPostId", "=", "ScrimPost.id")
+							.where("ScrimPostRequest.isAccepted", "=", 1),
+					),
+					eb.exists(
+						eb
+							.selectFrom("ScrimPostUser")
+							.select("ScrimPostUser.scrimPostId")
+							.whereRef("ScrimPostUser.scrimPostId", "=", "ScrimPost.id")
+							.where("ScrimPostUser.userId", "=", userId),
+					),
+				]),
+			),
+		)
+		.orderBy("ScrimPost.startsAt", "asc")
+		.limit(limit)
+		.$narrowType<{ owner: NotNull }>()
+		.execute();
+
+	return rows.map(({ teamName, teamAvatarUrl, ...row }) => ({
+		...row,
+		team: teamName ? { name: teamName, avatarUrl: teamAvatarUrl } : null,
+	}));
+}
+
 export function acceptRequest(scrimPostRequestId: number) {
 	return db.transaction().execute(async (trx) => {
 		const target = await trx
@@ -615,6 +706,74 @@ export function cancelScrim(id: number, reason: string) {
 	});
 }
 
+/**
+ * Lists a copy of the post as a new open one: the same users, team, text, divisions, maps and visibility, its time
+ * the post's own (not the booked one) cut down to what is still ahead. The post itself and its requests stay as they
+ * are. Returns the new post's id, or null when none of its starts is left.
+ */
+export function relist(scrimPostId: number) {
+	return db.transaction().execute(async (trx) => {
+		const post = await trx
+			.selectFrom("ScrimPost")
+			.select([
+				"ScrimPost.startsAt",
+				"ScrimPost.rangeEndsAt",
+				"ScrimPost.maxDiv",
+				"ScrimPost.minDiv",
+				"ScrimPost.teamId",
+				"ScrimPost.text",
+				"ScrimPost.maps",
+				"ScrimPost.mapsTournamentId",
+				"ScrimPost.managedByAnyone",
+				"ScrimPost.isScheduledForFuture",
+			])
+			.where("ScrimPost.id", "=", scrimPostId)
+			.executeTakeFirstOrThrow();
+
+		const times = relistedTimes({ post, now: databaseTimestampNow() });
+		if (!times) return null;
+
+		const newPost = await trx
+			.insertInto("ScrimPost")
+			.values({ ...post, ...times })
+			.returning("id")
+			.executeTakeFirstOrThrow();
+
+		const users = await trx
+			.selectFrom("ScrimPostUser")
+			.select(["ScrimPostUser.userId", "ScrimPostUser.isOwner"])
+			.where("ScrimPostUser.scrimPostId", "=", scrimPostId)
+			.execute();
+		await trx
+			.insertInto("ScrimPostUser")
+			.values(users.map((user) => ({ ...user, scrimPostId: newPost.id })))
+			.execute();
+
+		const visibilityRows = await trx
+			.selectFrom("ContentVisibility")
+			.select([
+				"ContentVisibility.visibleFrom",
+				"ContentVisibility.associationId",
+				"ContentVisibility.plusTier",
+				"ContentVisibility.friendsOfUserId",
+				"ContentVisibility.isPublic",
+			])
+			.where("ContentVisibility.scrimPostId", "=", scrimPostId)
+			.orderBy("ContentVisibility.id", "asc")
+			.execute();
+		if (visibilityRows.length > 0) {
+			await trx
+				.insertInto("ContentVisibility")
+				.values(
+					visibilityRows.map((row) => ({ ...row, scrimPostId: newPost.id })),
+				)
+				.execute();
+		}
+
+		return newPost.id;
+	});
+}
+
 /** Accepted scrims starting within [startTime, endTime), excluding ones created after `excludeRecentlyCreated`. */
 export async function findAcceptedScrimsBetweenTwoTimestamps({
 	startTime,
@@ -683,7 +842,7 @@ export async function findAllAcceptedByUserIds({
 }
 
 /**
- * Pending (unaccepted, uncanceled, future) posts and requests involving the users that overlap
+ * Pending (unaccepted, uncanceled, still listed) posts and requests involving the users that overlap
  * [startTime, endTime], for auto-cleaning when a scrim is scheduled: posts come with member ids
  * for notifying, requests are deleted silently.
  */
@@ -707,11 +866,9 @@ export async function findPendingOverlapsForUsers({
 		return { posts: [], requestIds: [] };
 	}
 
-	const now = databaseTimestampNow();
-
 	const rows = await baseFindQuery
 		.where("ScrimPost.canceledAt", "is", null)
-		.where("ScrimPost.startsAt", ">=", now)
+		.where("ScrimPost.startsAt", ">=", listedPostsCutoff())
 		.where((eb) =>
 			eb.or([
 				eb.exists(

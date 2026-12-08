@@ -35,6 +35,7 @@ import { userCardEditPage } from "~/features/user-card/user-card-urls";
 import { MutualFriends } from "~/features/user-page/components/MutualFriends";
 import { useActionSubmit } from "~/hooks/useActionSubmit";
 import { useLayoutSize } from "~/hooks/useLayoutSize";
+import { useRomanizedName } from "~/hooks/useRomanizedName";
 import type { BrandId } from "~/modules/in-game-lists/types";
 import { assertUnreachable } from "~/utils/types";
 import {
@@ -46,8 +47,10 @@ import {
 	stageBannerImageUrl,
 	userCardFriendshipPage,
 	userCardNotePage,
+	userCardPage,
 	userPage,
 } from "~/utils/urls";
+import type { UserCardLoaderData } from "../routes/user-card.$id";
 import type { UserCardFriendshipLoaderData } from "../routes/user-card.$id.friendship";
 import { userCardFriendshipSearchParams } from "../user-card-search-params";
 import type {
@@ -81,32 +84,42 @@ const STAT_ORDER: Record<UserCardStat["type"], number> = {
 
 /**
  * Popover trigger showing the user's card. Data is resolved from the route tree by `userId` (a
- * parent loader spread `{ userCards }`) or passed as `data`; without data `children` render plain.
+ * parent loader spread `{ userCards }`) or passed as `data`; without data `children` render plain,
+ * unless `loadOnOpen` fetches it from `/user-card/:id` on the first press.
  * Friendship data is lazy-loaded from `/user-card/:id/friendship` on first open.
  */
 export function UserCard({
 	userId,
 	data: dataProp,
 	withMutualFriends = false,
+	loadOnOpen = false,
+	className,
 	children,
 }: {
 	userId?: number;
 	data?: UserCardData;
 	/** Fetch and show the mutual friends row. Off by default. */
 	withMutualFriends?: boolean;
+	/** Fetch the card on the first press when no loader provides it, for data from API routes (the chat). */
+	loadOnOpen?: boolean;
+	/** Class of the trigger button. */
+	className?: string;
 	children: React.ReactNode;
 }) {
 	const lookedUpData = useUserCardData(userId);
 	const data = dataProp ?? lookedUpData;
+	const cardUserId = data?.id ?? (loadOnOpen ? userId : undefined);
 
-	if (!data) return <>{children}</>;
+	if (cardUserId === undefined) return <>{children}</>;
 
 	// keyed so friendship state doesn't carry over to another user e.g. when navigating between user pages
 	return (
 		<LazyUserCardPopover
-			key={data.id}
+			key={cardUserId}
+			userId={cardUserId}
 			data={data}
 			withMutualFriends={withMutualFriends}
+			className={className}
 		>
 			{children}
 		</LazyUserCardPopover>
@@ -115,36 +128,49 @@ export function UserCard({
 
 // pages can render hundreds of closed cards, so the popover machinery mounts on the first press
 function LazyUserCardPopover({
-	data,
+	userId,
+	data: dataProp,
 	withMutualFriends,
+	className,
 	children,
 }: {
-	data: UserCardData;
+	userId: number;
+	/** Without it the card is fetched on the first press. */
+	data: UserCardData | undefined;
 	withMutualFriends: boolean;
+	className: string | undefined;
 	children: React.ReactNode;
 }) {
 	const user = useUser();
 	const [isActivated, setIsActivated] = React.useState(false);
 	const fetcher = useFetcher<UserCardFriendshipLoaderData>();
+	const cardFetcher = useCardFetcher(userId);
+	const data = dataProp ?? cardFetcher.data?.card ?? undefined;
 
 	const activate = () => {
 		setIsActivated(true);
 
-		if (user?.id === data.id) return;
+		if (!data && cardFetcher.state === "idle") {
+			cardFetcher.load(userCardPage(userId));
+		}
+
+		// friendship is fetched by the first press only, a later one just retries a card that came back empty
+		if (user?.id === userId || isActivated) return;
 
 		fetcher.load(
-			userCardFriendshipSearchParams.href(userCardFriendshipPage(data.id), {
+			userCardFriendshipSearchParams.href(userCardFriendshipPage(userId), {
 				mutuals: withMutualFriends,
 			}),
 		);
 	};
 
-	if (!isActivated) {
+	if (!isActivated || !data) {
 		return (
 			<button
 				type="button"
-				className={styles.trigger}
+				className={clsx(styles.trigger, className)}
 				aria-haspopup="dialog"
+				aria-busy={cardFetcher.state === "loading" ? true : undefined}
 				onClick={activate}
 			>
 				{children}
@@ -157,6 +183,7 @@ function LazyUserCardPopover({
 			data={data}
 			friendship={fetcher.data}
 			withMutualFriends={withMutualFriends}
+			className={className}
 		>
 			{children}
 		</UserCardPopover>
@@ -168,12 +195,14 @@ function UserCardPopover({
 	data,
 	friendship,
 	withMutualFriends,
+	className,
 	children,
 }: {
 	data: UserCardData;
 	/** Lazy-loaded; `undefined` while the friendship fetch is in flight. */
 	friendship: UserCardFriendship | undefined;
 	withMutualFriends: boolean;
+	className: string | undefined;
 	children: React.ReactNode;
 }) {
 	const { t } = useTranslation(["common", "q"]);
@@ -201,6 +230,8 @@ function UserCardPopover({
 		setIsDeleteConfirmOpen(true);
 	};
 
+	const triggerClassName = clsx(styles.trigger, className);
+
 	const openReportDialog = () => {
 		setIsOpen(false);
 		setIsReportDialogOpen(true);
@@ -216,7 +247,7 @@ function UserCardPopover({
 				trigger={
 					// replaces the pressed placeholder button, focused so closing the card returns focus here
 					// biome-ignore lint/a11y/noAutofocus: see above
-					<button type="button" className={styles.trigger} autoFocus>
+					<button type="button" className={triggerClassName} autoFocus>
 						{children}
 					</button>
 				}
@@ -264,6 +295,26 @@ function UserCardPopover({
 	);
 }
 
+/**
+ * Like {@link useUserCardData}, falling back to the card a `loadOnOpen` `UserCard` of the user
+ * fetched, which is revalidated after actions (a private note edit) like a loader.
+ */
+export function useLoadedUserCardData(
+	userId: number | undefined,
+): UserCardData | undefined {
+	const lookedUpData = useUserCardData(userId);
+	const cardFetcher = useCardFetcher(userId);
+
+	return lookedUpData ?? cardFetcher.data?.card ?? undefined;
+}
+
+// keyed so every trigger of one user (a chat avatar, name and pings) shares one fetch
+function useCardFetcher(userId: number | undefined) {
+	return useFetcher<UserCardLoaderData>({
+		key: userId === undefined ? undefined : `user-card-${userId}`,
+	});
+}
+
 /** `UserCardData` from any matched route loader that spread `{ userCards }`, or `undefined`. */
 export function useUserCardData(
 	userId: number | undefined,
@@ -309,6 +360,8 @@ function CardContent({
 		(a, b) => STAT_ORDER[a.type] - STAT_ORDER[b.type],
 	);
 
+	const romanizedUsername = useRomanizedName(data.username);
+
 	const editPageUrl = userCardEditPage({
 		returnTo: `${location.pathname}${location.search}`,
 	});
@@ -350,7 +403,7 @@ function CardContent({
 						{process.env.NODE_ENV === "development" ? (
 							<ImpersonateButton userId={data.id} />
 						) : null}
-						{friendship && !friendship.isFriend ? (
+						{friendship && !friendship.isFriend && !data.isPlaceholder ? (
 							<FriendRequestButton
 								targetUserId={data.id}
 								sentFriendRequest={friendship.sentFriendRequest}
@@ -387,10 +440,20 @@ function CardContent({
 					<Avatar user={data} size="md" className={styles.avatar} />
 				</NoteAvatar>
 				<div className={styles.nameGroup}>
-					<h2 className={clsx(styles.username, "truncate")}>{data.username}</h2>
-					{data.customUrl ? (
-						<div className={clsx(styles.subtitle, "truncate")}>
-							{data.customUrl}
+					<h2 className={clsx(styles.username, "truncate")}>
+						{romanizedUsername ?? data.username}
+					</h2>
+					{data.customUrl || data.pronouns ? (
+						<div className={styles.subtitle}>
+							{data.customUrl ? (
+								<span className="truncate">{data.customUrl}</span>
+							) : null}
+							{data.customUrl && data.pronouns ? <span>·</span> : null}
+							{data.pronouns ? (
+								<span className={styles.pronouns}>
+									{data.pronouns.subject}/{data.pronouns.object}
+								</span>
+							) : null}
 						</div>
 					) : null}
 					{data.friendCode ? (

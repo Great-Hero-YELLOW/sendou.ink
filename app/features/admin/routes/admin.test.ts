@@ -5,10 +5,11 @@ import * as SkillFactory from "~/db/seed/factories/SkillFactory";
 import * as TeamFactory from "~/db/seed/factories/TeamFactory";
 import * as UserFactory from "~/db/seed/factories/UserFactory";
 import { db } from "~/db/sql";
-import { refreshBannedCache } from "~/features/ban/core/banned.server";
+import * as Bans from "~/features/ban/core/Bans.server";
 import * as BuildRepository from "~/features/builds/BuildRepository.server";
 import { MATCHES_COUNT_NEEDED_FOR_LEADERBOARD } from "~/features/leaderboards/leaderboards-constants";
 import * as MatchProfileRepository from "~/features/match-profile/MatchProfileRepository.server";
+import { userSkills } from "~/features/mmr/tiered.server";
 import * as TeamRepository from "~/features/team/TeamRepository.server";
 import * as UserRepository from "~/features/user-page/UserRepository.server";
 import { assertResponseErrored, wrappedAction } from "~/utils/Test";
@@ -56,7 +57,7 @@ const skipPlusForSeason = (userId: number, seasonNth: number) =>
 describe("Plus voting", () => {
 	beforeEach(async () => {
 		vi.useFakeTimers();
-		await refreshBannedCache();
+		await Bans.refresh();
 	});
 
 	afterEach(async () => {
@@ -167,7 +168,7 @@ describe("Plus voting", () => {
 		await UserFactory.grant(users.id(2), {
 			ban: { banned: 1, bannedReason: null, bannedByUserId: null },
 		});
-		await refreshBannedCache();
+		await Bans.refresh();
 
 		await adminAction({ _action: "REFRESH" }, { user: "admin" });
 
@@ -393,5 +394,89 @@ describe("Account migration", () => {
 			const buildsAfter = await BuildRepository.findAllByUserId(id);
 			expect(buildsAfter.length).toBe(0);
 		}
+	});
+});
+
+describe("Claiming a placeholder", () => {
+	const CLAIMED_SEASON = 1;
+
+	beforeEach(async () => {
+		await createUsers(2);
+	});
+
+	const claimAction = (placeholderUserId: number) =>
+		adminAction(
+			{
+				_action: "CLAIM_PLACEHOLDER",
+				placeholderUserId,
+				user: users.id(1),
+			},
+			{ user: "admin" },
+		);
+
+	test("deletes the claimed placeholder", async () => {
+		const placeholder = await UserFactory.createPlaceholder();
+
+		await claimAction(placeholder.id);
+
+		expect(await UserRepository.findPlaceholderById(placeholder.id)).toBe(
+			undefined,
+		);
+	});
+
+	test("refreshes the tiers of the seasons the placeholder had skill in", async () => {
+		const placeholder = await UserFactory.createPlaceholder();
+		await SkillFactory.create(
+			{ userId: placeholder.id, season: CLAIMED_SEASON },
+			{ matchesCount: MATCHES_COUNT_NEEDED_FOR_LEADERBOARD },
+		);
+		// cached before the claim, like a season whose tiers are already computed
+		await userSkills(CLAIMED_SEASON);
+
+		await claimAction(placeholder.id);
+
+		expect(
+			(await userSkills(CLAIMED_SEASON)).userSkills[users.id(1)],
+		).toBeDefined();
+	});
+
+	test("shows why a claim failed", async () => {
+		const response = await claimAction(users.id(2));
+
+		assertResponseErrored(
+			response,
+			"placeholder is not a player without an account",
+		);
+	});
+});
+
+describe("Turning off avoiding Splattercolor Screen", () => {
+	beforeEach(async () => {
+		await createUsers(2);
+	});
+
+	const turnOffAction = (userId: number) =>
+		adminAction(
+			{ _action: "TURN_OFF_NO_SCREEN", user: userId },
+			{ user: "admin" },
+		);
+
+	test("turns off the setting the user can't turn off themselves", async () => {
+		await UserFactory.grant(users.id(2), { noScreen: "ENABLED" });
+
+		await turnOffAction(users.id(2));
+
+		expect(await MatchProfileRepository.hasNoScreenByUserId(users.id(2))).toBe(
+			false,
+		);
+	});
+
+	test("says when the user does not have it on", async () => {
+		const response = await turnOffAction(users.id(2));
+
+		assertResponseErrored(
+			response,
+			"The user is not avoiding Splattercolor Screen",
+		);
 	});
 });

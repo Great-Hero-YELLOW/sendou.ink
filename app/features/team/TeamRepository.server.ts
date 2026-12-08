@@ -1,4 +1,4 @@
-import { type Insertable, type SqlBool, sql, type Transaction } from "kysely";
+import { type Insertable, sql, type Transaction } from "kysely";
 import { db } from "~/db/sql";
 import type { DB, Tables } from "~/db/tables";
 import type { CustomTheme, UserMapModePreferences } from "~/db/tables-json";
@@ -14,8 +14,10 @@ import {
 	commonUserSelect,
 	concatUserSubmittedImagePrefix,
 	containsIgnoringCase,
+	isStartingDivisionTier,
 	jsonArrayFrom,
 	matchProfileWeapons,
+	RESULT_TIER,
 	tournamentLogoOrNull,
 } from "~/utils/kysely.server";
 import { toDBBoolean } from "~/utils/sql";
@@ -77,8 +79,30 @@ export function findById(teamId: number) {
 		.executeTakeFirst();
 }
 
-export function findAllMemberOfByUserId(userId: number) {
+/** The team the user has set as their main team, if any. */
+export function findMainTeamByUserId(userId: number) {
 	return db
+		.selectFrom("TeamMemberWithSecondary")
+		.innerJoin("Team", "Team.id", "TeamMemberWithSecondary.teamId")
+		.select(["Team.id", "Team.name"])
+		.where("TeamMemberWithSecondary.userId", "=", userId)
+		.where("TeamMemberWithSecondary.isMainTeam", "=", 1)
+		.executeTakeFirst();
+}
+
+interface FindAllByMemberUserIdOptions<WithMembers extends boolean> {
+	/** Include each team's `members` roster. */
+	withMembers?: WithMembers;
+}
+
+/** Teams the user is a member of, main team first. */
+export async function findAllByMemberUserId<
+	WithMembers extends boolean = false,
+>(
+	userId: number,
+	{ withMembers }: FindAllByMemberUserIdOptions<WithMembers> = {},
+) {
+	const rows = await db
 		.selectFrom("TeamMemberWithSecondary")
 		.innerJoin("Team", "Team.id", "TeamMemberWithSecondary.teamId")
 		.leftJoin("UserSubmittedImage", "UserSubmittedImage.id", "Team.avatarImgId")
@@ -86,19 +110,53 @@ export function findAllMemberOfByUserId(userId: number) {
 			"Team.id",
 			"Team.customUrl",
 			"Team.name",
-			"Team.mapModePreferences",
 			"TeamMemberWithSecondary.role",
 			"TeamMemberWithSecondary.customRole",
-			"TeamMemberWithSecondary.isOwner",
-			"TeamMemberWithSecondary.isManager",
+			"TeamMemberWithSecondary.isMainTeam",
 			concatUserSubmittedImagePrefix(eb.ref("UserSubmittedImage.url")).as(
 				"logoUrl",
 			),
 		])
+		.$if(Boolean(withMembers), (qb) =>
+			qb.select((eb) =>
+				jsonArrayFrom(
+					eb
+						.selectFrom("TeamMemberWithSecondary as m2")
+						.innerJoin("User", "User.id", "m2.userId")
+						.select((memberEb) => [
+							...commonUserSelect(memberEb),
+							"m2.role",
+							"m2.roleType",
+						])
+						.whereRef("TeamMemberWithSecondary.teamId", "=", "m2.teamId")
+						.orderBy("m2.order", "asc"),
+				).as("members"),
+			),
+		)
 		.where("TeamMemberWithSecondary.userId", "=", userId)
 		.orderBy("TeamMemberWithSecondary.isMainTeam", "desc")
 		.orderBy("Team.name", "asc")
 		.execute();
+
+	type Row = (typeof rows)[number];
+
+	return rows as Array<
+		WithMembers extends true ? Required<Row> : Omit<Row, "members">
+	>;
+}
+
+/** How many teams the user is a member of. */
+export async function countByMemberUserId(
+	userId: number,
+	trx?: Transaction<DB>,
+) {
+	const row = await (trx ?? db)
+		.selectFrom("TeamMemberWithSecondary")
+		.select(({ fn }) => fn.countAll<number>().as("count"))
+		.where("TeamMemberWithSecondary.userId", "=", userId)
+		.executeTakeFirstOrThrow();
+
+	return row.count;
 }
 
 export type findByCustomUrl = NonNullable<
@@ -260,9 +318,7 @@ export async function findResultsById(teamId: number) {
 					"=",
 					"results.tournamentId",
 				)
-				.on(
-					sql<SqlBool>`"TournamentDivisionTier"."bracketIdx" = coalesce("results"."startingBracketIdx", 0)`,
-				),
+				.on(isStartingDivisionTier("results.startingBracketIdx")),
 		)
 		.select((eb) => [
 			"results.placement",
@@ -272,11 +328,7 @@ export async function findResultsById(teamId: number) {
 			"results.div",
 			"CalendarEvent.name as tournamentName",
 			"CalendarEventDate.startsAt",
-			sql<
-				Tables["Tournament"]["tier"]
-			>`coalesce("TournamentDivisionTier"."tier", "Tournament"."tier")`.as(
-				"tier",
-			),
+			RESULT_TIER.as("tier"),
 			tournamentLogoOrNull(eb).as("logoUrl"),
 			jsonArrayFrom(
 				eb
@@ -324,36 +376,16 @@ function allMembersById(teamId: number) {
 			"AllTeamMember.createdAt",
 		])
 		.where("AllTeamMember.teamId", "=", teamId)
-		.execute();
-}
-
-export async function findAllByMemberUserId(
-	userId: number,
-	trx?: Transaction<DB>,
-) {
-	return (trx ?? db)
-		.selectFrom("TeamMemberWithSecondary")
-		.innerJoin("Team", "Team.id", "TeamMemberWithSecondary.teamId")
-		.select((eb) => [
-			"TeamMemberWithSecondary.teamId as id",
-			"Team.name",
-			"TeamMemberWithSecondary.isOwner",
-			"TeamMemberWithSecondary.isMainTeam",
-			jsonArrayFrom(
-				eb
-					.selectFrom("TeamMemberWithSecondary as m2")
-					.innerJoin("User", "User.id", "m2.userId")
-					.select((memberEb) => [
-						...commonUserSelect(memberEb),
-						"m2.role",
-						"m2.roleType",
-					])
-					.whereRef("TeamMemberWithSecondary.teamId", "=", "m2.teamId")
-					.orderBy("m2.order", "asc"),
-			).as("members"),
-		])
-		.where("userId", "=", userId)
-		.orderBy("TeamMemberWithSecondary.isMainTeam", "desc")
+		.unionAll((eb) =>
+			eb
+				.selectFrom("TeamMemberStint")
+				.select([
+					"TeamMemberStint.userId",
+					"TeamMemberStint.leftAt",
+					"TeamMemberStint.joinedAt as createdAt",
+				])
+				.where("TeamMemberStint.teamId", "=", teamId),
+		)
 		.execute();
 }
 
@@ -501,9 +533,11 @@ export async function updateMapModePreferences({
 export function switchOwnMainTeam(teamId: number) {
 	const userId = actorId();
 	return db.transaction().execute(async (trx) => {
-		const currentTeams = await findAllByMemberUserId(userId, trx);
+		const memberships = await membershipsOf(userId, trx);
 
-		const teamToSwitchTo = currentTeams.find((team) => team.id === teamId);
+		const teamToSwitchTo = memberships.find(
+			(membership) => membership.teamId === teamId,
+		);
 		invariant(teamToSwitchTo, "User is not a member of this team");
 
 		await trx
@@ -535,9 +569,11 @@ export function deleteById(teamId: number) {
 
 		// switch main team to a secondary team if they have one
 		for (const member of members) {
-			const currentTeams = await findAllByMemberUserId(member.userId, trx);
+			const memberships = await membershipsOf(member.userId, trx);
 
-			const teamToSwitchTo = currentTeams.find((team) => team.id !== teamId);
+			const teamToSwitchTo = memberships.find(
+				(membership) => membership.teamId !== teamId,
+			);
 
 			if (!teamToSwitchTo) continue;
 
@@ -547,7 +583,7 @@ export function deleteById(teamId: number) {
 					isMainTeam: 1,
 				})
 				.where("userId", "=", member.userId)
-				.where("teamId", "=", teamToSwitchTo.id)
+				.where("teamId", "=", teamToSwitchTo.teamId)
 				.execute();
 		}
 
@@ -590,7 +626,7 @@ export function insertOwnMembership({
 }) {
 	const userId = actorId();
 	return db.transaction().execute(async (trx) => {
-		const teamCount = (await findAllByMemberUserId(userId, trx)).length;
+		const teamCount = await countByMemberUserId(userId, trx);
 
 		if (teamCount >= maxTeamsAllowed) {
 			throw new Error("Trying to exceed allowed team count");
@@ -607,6 +643,24 @@ export function insertOwnMembership({
 			.where("leftAt", "is", null)
 			.executeTakeFirst();
 		const order = (maxOrder?.maxOrder ?? -1) + 1;
+
+		await trx
+			.insertInto("TeamMemberStint")
+			.columns(["teamId", "userId", "joinedAt", "leftAt"])
+			.expression((eb) =>
+				eb
+					.selectFrom("AllTeamMember")
+					.select([
+						"AllTeamMember.teamId",
+						"AllTeamMember.userId",
+						"AllTeamMember.createdAt",
+						"AllTeamMember.leftAt",
+					])
+					.where("AllTeamMember.teamId", "=", teamId)
+					.where("AllTeamMember.userId", "=", userId)
+					.where("AllTeamMember.leftAt", "is not", null),
+			)
+			.execute();
 
 		await trx
 			.insertInto("AllTeamMember")
@@ -729,9 +783,11 @@ async function memberLeave(
 		newOwnerUserId,
 	}: { userId: number; teamId: number; newOwnerUserId?: number },
 ) {
-	const currentTeams = await findAllByMemberUserId(userId, trx);
+	const memberships = await membershipsOf(userId, trx);
 
-	const teamToLeave = currentTeams.find((team) => team.id === teamId);
+	const teamToLeave = memberships.find(
+		(membership) => membership.teamId === teamId,
+	);
 	invariant(teamToLeave, "User is not a member of this team");
 	invariant(
 		!teamToLeave.isOwner || newOwnerUserId,
@@ -739,7 +795,9 @@ async function memberLeave(
 	);
 
 	const wasMainTeam = teamToLeave.isMainTeam;
-	const newMainTeam = currentTeams.find((team) => team.id !== teamId);
+	const newMainTeam = memberships.find(
+		(membership) => membership.teamId !== teamId,
+	);
 	if (wasMainTeam && newMainTeam) {
 		await trx
 			.updateTable("AllTeamMember")
@@ -747,7 +805,7 @@ async function memberLeave(
 				isMainTeam: 1,
 			})
 			.where("userId", "=", userId)
-			.where("teamId", "=", newMainTeam.id)
+			.where("teamId", "=", newMainTeam.teamId)
 			.execute();
 	}
 
@@ -762,6 +820,12 @@ async function memberLeave(
 		.where("userId", "=", userId)
 		.where("teamId", "=", teamId)
 		.execute();
+
+	await LFGRepository.deleteTeamPostsByAuthorId(
+		{ teamId, authorId: userId },
+		trx,
+	);
+
 	if (newOwnerUserId) {
 		await trx
 			.updateTable("AllTeamMember")
@@ -773,4 +837,17 @@ async function memberLeave(
 			.where("teamId", "=", teamId)
 			.execute();
 	}
+}
+
+function membershipsOf(userId: number, trx: Transaction<DB>) {
+	return trx
+		.selectFrom("TeamMemberWithSecondary")
+		.select([
+			"TeamMemberWithSecondary.teamId",
+			"TeamMemberWithSecondary.isOwner",
+			"TeamMemberWithSecondary.isMainTeam",
+		])
+		.where("TeamMemberWithSecondary.userId", "=", userId)
+		.orderBy("TeamMemberWithSecondary.isMainTeam", "desc")
+		.execute();
 }

@@ -1,3 +1,11 @@
+.logoHeaderText {
+	min-width: 0;
+
+	& > * {
+		overflow-wrap: anywhere;
+	}
+}
+
 .sectionDivider {
 	font-size: var(--font-md);
 	font-weight: var(--weight-bold);
@@ -29,11 +37,25 @@
 	gap: var(--s-2);
 	font-weight: var(--weight-semi);
 	color: var(--color-text);
-	width: max-content;
+	width: fit-content;
+	max-width: 100%;
 
 	& img {
 		border-radius: var(--radius-avatar);
 	}
+}
+
+.eventName {
+	min-width: 0;
+
+	& > * {
+		overflow-wrap: anywhere;
+	}
+}
+
+.eventWinnerName {
+	max-width: 100%;
+	overflow-wrap: anywhere;
 }
 
 .eventInfoTime {

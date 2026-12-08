@@ -23,6 +23,15 @@ export type Notification =
 			}
 	  >
 	| NotificationItem<
+			"TO_TEAM_MEMBER_LEFT",
+			{
+				tournamentId: number;
+				tournamentName: string;
+				teamName: string;
+				leaverUsername: string;
+			}
+	  >
+	| NotificationItem<
 			"TO_BRACKET_STARTED",
 			{
 				tournamentId: number;
@@ -97,8 +106,12 @@ export type Notification =
 			"TO_LEAGUE_MATCH_STARTING_SOON",
 			{ tournamentId: number; matchId: number; opponentTeamName: string }
 	  >
+	| NotificationItem<"TO_MATCH_STATION_ASSIGNED", StationNotificationMeta>
+	| NotificationItem<"TO_MATCH_STATION_MOVED", StationNotificationMeta>
 	| NotificationItem<"SCRIM_AUTO_DELETED", { at: number }>
+	| NotificationItem<"SCRIM_RELISTED", { id: number }>
 	| NotificationItem<"COMMISSIONS_CLOSED">
+	| NotificationItem<"NO_SCREEN_REENABLE">
 	| NotificationItem<
 			"FRIEND_REQUEST_RECEIVED",
 			{ senderId: number; senderUsername: string }
@@ -156,6 +169,15 @@ export type Notification =
 				roomUrl: string;
 			}
 	  >;
+
+type StationNotificationMeta = {
+	tournamentId: number;
+	matchId: number;
+	/** The station's name, with its location note in parentheses when it has one. */
+	station: string;
+	matchName: string;
+	opponentTeamName: string;
+};
 
 type NotificationItem<
 	T extends string,

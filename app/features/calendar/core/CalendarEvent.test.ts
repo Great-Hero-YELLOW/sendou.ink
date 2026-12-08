@@ -25,6 +25,7 @@ function makeEvent(
 		normalizedTeamCount: 0,
 		badges: [],
 		trophyId: null,
+		venue: null,
 		logoUrl: null,
 		name: "",
 		url: "",
@@ -68,6 +69,56 @@ describe("CalendarEvent.applyFilters", () => {
 		expect(result[0].events.shown[0].id).toBe(1);
 		expect(result[0].events.hidden).toHaveLength(2);
 	});
+
+	test("filters by hasTrophy", () => {
+		const events = [
+			{
+				at: 123,
+				events: [
+					makeEvent({ id: 1, trophyId: 5 }),
+					makeEvent({ id: 2, trophyId: null }),
+				],
+			},
+		];
+		const filters: CalendarFilters = {
+			...CalendarEvent.defaultFilters(),
+			hasTrophy: true,
+		};
+		const result = CalendarEvent.applyFilters(events, filters);
+		expect(result[0].events.shown.map((event) => event.id)).toEqual([1]);
+		expect(result[0].events.hidden.map((event) => event.id)).toEqual([2]);
+	});
+
+	test.each([
+		{ why: "included", key: "tagsIncluded", shown: [1], hidden: [2] },
+		{ why: "excluded", key: "tagsExcluded", shown: [2], hidden: [1] },
+	] as const)(
+		"a venue counts as the LAN tag when $why",
+		({ key, shown, hidden }) => {
+			const events = [
+				{
+					at: 123,
+					events: [
+						makeEvent({
+							id: 1,
+							venue: {
+								city: "Austin",
+								countryCode: "US",
+							},
+						}),
+						makeEvent({ id: 2 }),
+					],
+				},
+			];
+			const filters: CalendarFilters = {
+				...CalendarEvent.defaultFilters(),
+				[key]: ["LAN"],
+			};
+			const result = CalendarEvent.applyFilters(events, filters);
+			expect(result[0].events.shown.map((event) => event.id)).toEqual(shown);
+			expect(result[0].events.hidden.map((event) => event.id)).toEqual(hidden);
+		},
+	);
 
 	test("filters by tagsIncluded", () => {
 		const events = [
@@ -331,5 +382,132 @@ describe("CalendarEvent.applyFilters", () => {
 		};
 		const result = CalendarEvent.applyFilters(events, filters);
 		expect(result[0].events.shown.map((e) => e.id)).toEqual([1]);
+	});
+});
+
+describe("CalendarEvent.FILTERS_KEYS", () => {
+	test("lists every filter the defaults have", () => {
+		expect(new Set(CalendarEvent.FILTERS_KEYS)).toEqual(
+			new Set(Object.keys(CalendarEvent.defaultFilters())),
+		);
+	});
+});
+
+describe("CalendarEvent.isVersusTag", () => {
+	test.each([
+		["ONES", true],
+		["DUOS", true],
+		["TRIOS", true],
+		["SPECIAL", false],
+		["LAN", false],
+	] as const)("%s → %s", (tag, expected) => {
+		expect(CalendarEvent.isVersusTag(tag)).toBe(expected);
+	});
+});
+
+describe("CalendarEvent.isDerivedTag", () => {
+	test.each([
+		["LEAGUE", true],
+		["LAN", true],
+		["SPECIAL", false],
+		["DUOS", false],
+	] as const)("%s → %s", (tag, expected) => {
+		expect(CalendarEvent.isDerivedTag(tag)).toBe(expected);
+	});
+});
+
+describe("CalendarEvent.PICKABLE_TAGS", () => {
+	test("leaves out the derived tags", () => {
+		expect(CalendarEvent.PICKABLE_TAGS).not.toContain("LEAGUE");
+		expect(CalendarEvent.PICKABLE_TAGS).not.toContain("LAN");
+	});
+
+	test("keeps the team size tags, which a calendar event is given by hand", () => {
+		expect(CalendarEvent.PICKABLE_TAGS).toContain("DUOS");
+	});
+});
+
+describe("CalendarEvent.versusTag", () => {
+	test.each([
+		[1, "ONES"],
+		[2, "DUOS"],
+		[3, "TRIOS"],
+		[4, null],
+	] as const)("%i members per team → %s", (minMembersPerTeam, expected) => {
+		expect(CalendarEvent.versusTag(minMembersPerTeam)).toBe(expected);
+	});
+});
+
+describe("CalendarEvent.defaultFilters", () => {
+	test("hides nothing", () => {
+		const event = makeEvent({ tags: ["SPECIAL"], isRanked: null });
+
+		const [{ events }] = CalendarEvent.applyFilters(
+			[{ at: 123, events: [event] }],
+			CalendarEvent.defaultFilters(),
+		);
+
+		expect(events.hidden).toHaveLength(0);
+	});
+
+	test("returns a fresh copy each time, safe to mutate", () => {
+		const filters = CalendarEvent.defaultFilters();
+		filters.tagsIncluded.push("SPECIAL");
+
+		expect(CalendarEvent.defaultFilters().tagsIncluded).toEqual([]);
+	});
+});
+
+describe("CalendarEvent.isDefaultFilters", () => {
+	test("is true for the defaults", () => {
+		expect(CalendarEvent.isDefaultFilters(CalendarEvent.defaultFilters())).toBe(
+			true,
+		);
+	});
+
+	test.each<[string, Partial<CalendarFilters>]>([
+		["a ranked only filter", { isRanked: true }],
+		["an included tag", { tagsIncluded: ["SPECIAL"] }],
+		["a minimum team count", { minTeamCount: 8 }],
+	])("is false with %s", (_, changed) => {
+		expect(
+			CalendarEvent.isDefaultFilters({
+				...CalendarEvent.defaultFilters(),
+				...changed,
+			}),
+		).toBe(false);
+	});
+});
+
+describe("CalendarEvent.compareByTeamCount", () => {
+	test("sorts the biggest event first by its weighted team count", () => {
+		const events = [
+			makeEvent({ id: 1, normalizedTeamCount: 32 }),
+			makeEvent({ id: 2, normalizedTeamCount: 64 }),
+			makeEvent({ id: 3, normalizedTeamCount: 48 }),
+		];
+
+		expect(
+			events.sort(CalendarEvent.compareByTeamCount).map((e) => e.id),
+		).toEqual([2, 3, 1]);
+	});
+});
+
+describe("CalendarEvent.earliestDate", () => {
+	test("is the release of the first Splatoon", () => {
+		expect(CalendarEvent.earliestDate()).toEqual(
+			new Date(Date.UTC(2015, 4, 28)),
+		);
+	});
+});
+
+describe("CalendarEvent.latestDate", () => {
+	test("is a year from now", () => {
+		const expected = new Date();
+		expected.setFullYear(expected.getFullYear() + 1);
+
+		expect(
+			Math.abs(CalendarEvent.latestDate().getTime() - expected.getTime()),
+		).toBeLessThan(1000);
 	});
 });

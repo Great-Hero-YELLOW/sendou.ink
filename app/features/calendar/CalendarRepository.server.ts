@@ -1,7 +1,16 @@
+/**
+ * Events of the calendar (`CalendarEvent`): one row per event, a calendar event or the event of a tournament
+ * (`tournamentId` set, the tournament's own tables written alongside it). Each has a start time per day
+ * (`CalendarEventDate`), and optionally badge prizes (`CalendarEventBadge`), a map pool (`MapPoolMap`), a venue for
+ * a LAN (`CalendarEventVenue`) and, for a calendar event, results its author reports
+ * (`CalendarEventResultTeam` with its `CalendarEventResultPlayer`s). Draft and test tournaments are `hidden`,
+ * left off every listing.
+ */
 import { sub } from "date-fns";
 import type {
 	Expression,
 	ExpressionBuilder,
+	Kysely,
 	NotNull,
 	Transaction,
 } from "kysely";
@@ -49,24 +58,22 @@ import type {
 	CalendarEventTag,
 	CalendarEvent as CalendarEventType,
 } from "./calendar-types";
-import { calendarEventSorter } from "./calendar-utils";
 
 const RECENT_TOURNAMENTS_SHOWN = 10;
+/** How long a LAN stays on the LAN map after its last day (or a tournament's last bracket) started. */
+const LAN_MAP_EVENT_SHOWN_FOR = { days: 1 };
+/** Longer for a tournament, as its later days' brackets don't need a start time: until finalized, up to this. */
+const LAN_MAP_TOURNAMENT_SHOWN_FOR = { days: 2 };
 
-function hasBadge(eb: ExpressionBuilder<DB, "CalendarEventDate">) {
-	return eb
-		.exists(
-			eb
-				.selectFrom("CalendarEventBadge")
-				.select("CalendarEventBadge.eventId")
-				.whereRef(
-					"CalendarEventBadge.eventId",
-					"=",
-					"CalendarEventDate.eventId",
-				),
-		)
-		.as("hasBadge");
-}
+const VENUE_COLUMNS = [
+	"CalendarEventVenue.name",
+	"CalendarEventVenue.address",
+	"CalendarEventVenue.city",
+	"CalendarEventVenue.countryCode",
+	"CalendarEventVenue.latitude",
+	"CalendarEventVenue.longitude",
+	"CalendarEventVenue.timezone",
+] as const;
 
 const withMapPool = (eb: ExpressionBuilder<DB, "CalendarEvent">) => {
 	return jsonArrayFrom(
@@ -96,6 +103,16 @@ const withTrophy = (eb: ExpressionBuilder<DB, "CalendarEvent">) => {
 	).as("trophy");
 };
 
+/** The event's venue as a JSON object, `null` for an online event. */
+export const withVenue = (eb: ExpressionBuilder<DB, "CalendarEvent">) => {
+	return jsonObjectFrom(
+		eb
+			.selectFrom("CalendarEventVenue")
+			.select(VENUE_COLUMNS)
+			.whereRef("CalendarEventVenue.eventId", "=", "CalendarEvent.id"),
+	).as("venue");
+};
+
 function tournamentOrganization(organizationId: Expression<number | null>) {
 	return jsonObjectFrom(
 		db
@@ -123,6 +140,11 @@ interface FindAllBetweenTwoTimestampsArgs {
 	endTime: Date;
 }
 
+/**
+ * The calendar's events with a day starting between the two times, grouped by start time (rounded to the closest
+ * half hour) and biggest first within a time. A multi-day event is listed once per day in range. Tags include the
+ * virtual ones (LEAGUE, a tournament's team size), `isRanked` is `null` for an event not hosted on sendou.ink.
+ */
 export async function findAllBetweenTwoTimestamps(
 	args: FindAllBetweenTwoTimestampsArgs,
 ) {
@@ -154,9 +176,16 @@ function findAllBetweenTwoTimestampsQuery({
 			"CalendarEventDate.eventId",
 		)
 		.leftJoin("Tournament", "CalendarEvent.tournamentId", "Tournament.id")
+		.leftJoin(
+			"CalendarEventVenue",
+			"CalendarEventVenue.eventId",
+			"CalendarEvent.id",
+		)
 		.select((eb) => [
 			"CalendarEvent.id as eventId",
 			"CalendarEvent.authorId",
+			"CalendarEventVenue.city as venueCity",
+			"CalendarEventVenue.countryCode as venueCountryCode",
 			"CalendarEvent.organizationId",
 			"Tournament.id as tournamentId",
 			"Tournament.settings as tournamentSettings",
@@ -277,6 +306,12 @@ function findAllBetweenTwoTimestampsMapped(
 							: null,
 				badges: row.badges,
 				trophyId: row.trophyId,
+				venue: row.venueCountryCode
+					? {
+							city: row.venueCity,
+							countryCode: row.venueCountryCode,
+						}
+					: null,
 				logoUrl: row.logoUrl,
 				startsAt: row.normalizedStartsAt,
 				isRanked: row.tournamentSettings
@@ -297,13 +332,105 @@ function findAllBetweenTwoTimestampsMapped(
 	const dates = Object.keys(grouped)
 		.map((dbTimestamp) => ({
 			at: databaseTimestampToDate(Number(dbTimestamp)).getTime(),
-			events: grouped[Number(dbTimestamp)].sort(calendarEventSorter),
+			events: grouped[Number(dbTimestamp)].sort(
+				CalendarEvent.compareByTeamCount,
+			),
 		}))
 		.sort((a, b) => a.at - b.at);
 
 	return dates;
 }
 
+/**
+ * Every listed (not draft or test, see `hidden`) event with a venue that is upcoming or still running, the LANs of the
+ * LAN map. A plain event is running until a day after its last day started. A tournament until it's finalized, at most
+ * two days after its last start (its day or a later bracket's start time), so a multi-day LAN stays on its later days.
+ * One row per event. Soonest first, `startsAt` is the event's first day.
+ */
+export async function findAllUpcomingWithVenue() {
+	const rows = await db
+		.selectFrom("CalendarEvent")
+		.innerJoin(
+			"CalendarEventVenue",
+			"CalendarEventVenue.eventId",
+			"CalendarEvent.id",
+		)
+		.innerJoin(
+			"CalendarEventDate",
+			"CalendarEventDate.eventId",
+			"CalendarEvent.id",
+		)
+		.leftJoin("Tournament", "Tournament.id", "CalendarEvent.tournamentId")
+		.select((eb) => [
+			"CalendarEvent.id",
+			"CalendarEvent.name",
+			"CalendarEvent.tournamentId",
+			eb.fn.min("CalendarEventDate.startsAt").as("startsAt"),
+			tournamentLogoWithDefault(eb).as("logoUrl"),
+			"CalendarEventVenue.name as venueName",
+			"CalendarEventVenue.city",
+			"CalendarEventVenue.countryCode",
+			"CalendarEventVenue.latitude",
+			"CalendarEventVenue.longitude",
+			"CalendarEventVenue.timezone",
+		])
+		.where("CalendarEvent.hidden", "=", 0)
+		.where((eb) =>
+			eb.or([
+				eb("Tournament.id", "is", null),
+				eb("Tournament.isFinalized", "=", 0),
+			]),
+		)
+		.groupBy("CalendarEvent.id")
+		.having((eb) =>
+			eb.or([
+				eb.and([
+					eb("Tournament.id", "is", null),
+					eb(
+						eb.fn.max("CalendarEventDate.startsAt"),
+						">=",
+						dateToDatabaseTimestamp(sub(new Date(), LAN_MAP_EVENT_SHOWN_FOR)),
+					),
+				]),
+				eb.and([
+					eb("Tournament.id", "is not", null),
+					eb(
+						sql<number>`max(${eb.fn.max("CalendarEventDate.startsAt")}, coalesce(${latestBracketStartTime()}, 0))`,
+						">=",
+						dateToDatabaseTimestamp(
+							sub(new Date(), LAN_MAP_TOURNAMENT_SHOWN_FOR),
+						),
+					),
+				]),
+			]),
+		)
+		.orderBy("startsAt", "asc")
+		.execute();
+
+	return rows.map((row) => ({
+		id: row.id,
+		name: row.name,
+		url: row.tournamentId
+			? tournamentPage(row.tournamentId)
+			: calendarEventPage(row.id),
+		logoUrl: row.logoUrl,
+		startsAt: row.startsAt,
+		venue: {
+			name: row.venueName,
+			city: row.city,
+			countryCode: row.countryCode,
+			latitude: row.latitude,
+			longitude: row.longitude,
+			timezone: row.timezone,
+		},
+	}));
+}
+
+/**
+ * The event with its start times (soonest first), venue and organization, `null` if there is none. Its
+ * `permissions`: the author can always edit it, delete it only before it starts and report its winners only once
+ * every day has started. A tournament's event is checked against the tournament's permissions instead.
+ */
 export async function findById(
 	id: number,
 	{
@@ -342,7 +469,7 @@ export async function findById(
 			"CalendarEventDate.startsAt",
 			"CalendarEventDate.eventId",
 			...commonUserSelect(eb, { idAs: "authorId" }),
-			hasBadge(eb),
+			withVenue(eb),
 			tournamentOrganization(eb.ref("CalendarEvent.organizationId")).as(
 				"organization",
 			),
@@ -492,6 +619,7 @@ export async function findRecentTournamentsByOrganizerUserId(userId: number) {
 	);
 }
 
+/** The reported results of a calendar event, best placement first, each team with its players. */
 export async function findResultsByEventId(eventId: number) {
 	return db
 		.selectFrom("CalendarEventResultTeam")
@@ -554,6 +682,8 @@ type CreateArgs = Pick<
 	startTimes: Array<Tables["CalendarEventDate"]["startsAt"]>;
 	badges: Array<Tables["CalendarEventBadge"]["badgeId"]>;
 	trophyId?: Tables["CalendarEvent"]["trophyId"];
+	/** Where the event is held in person, `null` for an online event. */
+	venue?: CalendarEventVenueArgs | null;
 	/** The organizer's map pool: the maps of a "TO" tournament or the custom pool of a team picked one. */
 	mapPoolMaps?: Array<Pick<Tables["MapPoolMap"], "mode" | "stageId">>;
 	isFullTournament: boolean;
@@ -563,26 +693,24 @@ type CreateArgs = Pick<
 	bracketProgression: TournamentSettings["bracketProgression"] | null;
 	minMembersPerTeam?: number;
 	maxMembersPerTeam?: number;
-	teamsPerGroup?: number;
-	thirdPlaceMatch?: boolean;
 	requireInGameNames?: boolean;
 	isRanked?: boolean;
 	isTest?: boolean;
 	isLeague?: boolean;
 	isDraft?: boolean;
 	isInvitational?: boolean;
-	enableNoScreenToggle?: boolean;
 	enableSubs?: boolean;
 	autonomousSubs?: boolean;
 	regClosesAt?: number;
 	rules: string | null;
 	tournamentToCopyId?: number | null;
-	swissGroupCount?: number;
-	swissRoundCount?: number;
-	avatarFileName?: string;
 	avatarImgId?: number;
-	autoValidateAvatar?: boolean;
 };
+/**
+ * Adds an event, with a tournament when `isFullTournament`, copying the staff of `tournamentToCopyId` (bar the
+ * author). A test or draft tournament is hidden from the listings. Returns the new ids, `tournamentId` `null` for
+ * a calendar event.
+ */
 export async function insert(args: CreateArgs) {
 	const copiedStaff = args.tournamentToCopyId
 		? await db
@@ -596,32 +724,7 @@ export async function insert(args: CreateArgs) {
 	return db.transaction().execute(async (trx) => {
 		let tournamentId: number | null = null;
 		if (args.isFullTournament) {
-			invariant(args.bracketProgression, "Expected bracketProgression");
-			const settings: Tables["Tournament"]["settings"] = {
-				bracketProgression: args.bracketProgression,
-				teamsPerGroup: args.teamsPerGroup,
-				thirdPlaceMatch: args.thirdPlaceMatch,
-				isRanked: args.isRanked,
-				isTest: args.isTest,
-				isLeague: args.isLeague,
-				isDraft: args.isDraft,
-				isInvitational: args.isInvitational,
-				enableNoScreenToggle: args.enableNoScreenToggle,
-				enableSubs: args.enableSubs,
-				autonomousSubs: args.autonomousSubs,
-				regClosesAt: args.regClosesAt,
-				requireInGameNames: args.requireInGameNames,
-				minMembersPerTeam: args.minMembersPerTeam,
-				maxMembersPerTeam: args.maxMembersPerTeam,
-				swiss:
-					args.swissGroupCount && args.swissRoundCount
-						? {
-								groupCount: args.swissGroupCount,
-								roundCount: args.swissRoundCount,
-							}
-						: undefined,
-				teamPick: teamPickSettings(args),
-			};
+			const settings = buildTournamentSettings(args, { isTest: args.isTest });
 
 			tournamentId = (
 				await trx
@@ -649,13 +752,6 @@ export async function insert(args: CreateArgs) {
 				.execute();
 		}
 
-		const avatarImgId = args.avatarFileName
-			? await insertSubmittedImage(
-					{ avatarFileName: args.avatarFileName, userId: args.authorId },
-					trx,
-				)
-			: null;
-
 		const { id: eventId } = await trx
 			.insertInto("CalendarEvent")
 			.values({
@@ -665,7 +761,7 @@ export async function insert(args: CreateArgs) {
 				description: args.description,
 				discordInviteCode: args.discordInviteCode,
 				bracketUrl: args.bracketUrl,
-				avatarImgId: args.avatarImgId ?? avatarImgId,
+				avatarImgId: args.avatarImgId ?? null,
 				organizationId: args.organizationId,
 				hidden: toDBBoolean(Boolean(args.isTest || args.isDraft)),
 				tournamentId,
@@ -677,6 +773,7 @@ export async function insert(args: CreateArgs) {
 
 		await insertDates({ eventId, startTimes: args.startTimes }, trx);
 		await insertBadges({ eventId, badges: args.badges }, trx);
+		await upsertVenue({ eventId, venue: args.venue ?? null }, trx);
 
 		await upsertMapPool({ eventId, mapPoolMaps: args.mapPoolMaps ?? [] }, trx);
 
@@ -684,35 +781,15 @@ export async function insert(args: CreateArgs) {
 	});
 }
 
-async function insertSubmittedImage(
-	{ avatarFileName, userId }: { avatarFileName: string; userId: number },
-	trx: Transaction<DB>,
-) {
-	const result = await trx
-		.insertInto("UnvalidatedUserSubmittedImage")
-		.values({
-			url: avatarFileName,
-			validatedAt: databaseTimestampNow(),
-			submitterUserId: userId,
-		})
-		.returning("id")
-		.executeTakeFirstOrThrow();
-
-	return result.id;
-}
-
-type UpdateArgs = Omit<CreateArgs, "createTournament" | "isFullTournament"> & {
+type UpdateArgs = Omit<CreateArgs, "isFullTournament"> & {
 	eventId: number;
 };
+/**
+ * Replaces the event's details, dates, badge prizes and map pool, and its tournament's settings if it has one. The
+ * venue is left as is when `venue` is left out.
+ */
 export async function update(args: UpdateArgs) {
 	return db.transaction().execute(async (trx) => {
-		const avatarImgId = args.avatarFileName
-			? await insertSubmittedImage(
-					{ avatarFileName: args.avatarFileName, userId: args.authorId },
-					trx,
-				)
-			: null;
-
 		const { tournamentId } = await trx
 			.updateTable("CalendarEvent")
 			.set({
@@ -721,7 +798,7 @@ export async function update(args: UpdateArgs) {
 				description: args.description,
 				discordInviteCode: args.discordInviteCode,
 				bracketUrl: args.bracketUrl,
-				avatarImgId: args.avatarImgId ?? avatarImgId,
+				avatarImgId: args.avatarImgId ?? null,
 				organizationId: args.organizationId,
 				trophyId: args.trophyId ?? null,
 			})
@@ -730,19 +807,9 @@ export async function update(args: UpdateArgs) {
 			.executeTakeFirstOrThrow();
 
 		if (tournamentId) {
-			await updateTournamentTables(args, trx, tournamentId);
-		}
+			const { isTest } = await updateTournamentTables(args, trx, tournamentId);
 
-		if (tournamentId) {
-			const { settings: existingSettings } = await trx
-				.selectFrom("Tournament")
-				.select(["settings"])
-				.where("id", "=", tournamentId)
-				.executeTakeFirstOrThrow();
-
-			const hidden = toDBBoolean(
-				Boolean(existingSettings.isTest || args.isDraft),
-			);
+			const hidden = toDBBoolean(Boolean(isTest || args.isDraft));
 			await trx
 				.updateTable("CalendarEvent")
 				.set({ hidden })
@@ -764,6 +831,9 @@ export async function update(args: UpdateArgs) {
 			.where("eventId", "=", args.eventId)
 			.execute();
 		await insertBadges({ eventId: args.eventId, badges: args.badges }, trx);
+		if (args.venue !== undefined) {
+			await upsertVenue({ eventId: args.eventId, venue: args.venue }, trx);
+		}
 
 		await upsertMapPool(
 			{ eventId: args.eventId, mapPoolMaps: args.mapPoolMaps ?? [] },
@@ -777,8 +847,6 @@ async function updateTournamentTables(
 	trx: Transaction<DB>,
 	tournamentId: number,
 ) {
-	invariant(args.bracketProgression, "Expected bracketProgression");
-
 	const { settings: existingSettings, mapPickingStyle: existingStyle } =
 		await trx
 			.selectFrom("Tournament")
@@ -786,41 +854,32 @@ async function updateTournamentTables(
 			.where("id", "=", tournamentId)
 			.executeTakeFirstOrThrow();
 
-	const teamPick = teamPickSettings({ ...args, isFullTournament: true });
-
+	const builtSettings = buildTournamentSettings(args, {
+		// not editable after creation
+		isTest: existingSettings.isTest,
+		// set on the admin stations page
+		autoAssignStations: existingSettings.autoAssignStations,
+	});
 	const settings: Tables["Tournament"]["settings"] = {
-		bracketProgression: args.bracketProgression,
-		teamsPerGroup: args.teamsPerGroup,
-		thirdPlaceMatch: args.thirdPlaceMatch,
-		isRanked: args.isRanked,
-		isTest: existingSettings.isTest, // this one is not editable after creation
-		isLeague: args.isLeague,
-		isDraft: args.isDraft,
-		isInvitational: args.isInvitational,
-		enableNoScreenToggle: args.enableNoScreenToggle,
-		enableSubs: args.enableSubs,
-		autonomousSubs: args.autonomousSubs,
-		regClosesAt: args.regClosesAt,
-		requireInGameNames: args.requireInGameNames,
-		minMembersPerTeam: args.minMembersPerTeam,
-		maxMembersPerTeam: args.maxMembersPerTeam,
-		swiss:
-			args.swissGroupCount && args.swissRoundCount
-				? {
-						groupCount: args.swissGroupCount,
-						roundCount: args.swissRoundCount,
-					}
-				: undefined,
-		teamPick,
+		...builtSettings,
+		// set on the admin brackets page
+		bracketOrder: Progression.bracketOrderAfterProgressionChange({
+			bracketOrder: existingSettings.bracketOrder,
+			oldProgression: existingSettings.bracketProgression,
+			newProgression: builtSettings.bracketProgression,
+		}),
 	};
 
 	const changedFormat = Progression.changedBracketProgressionFormat(
 		existingSettings.bracketProgression,
-		args.bracketProgression,
+		settings.bracketProgression,
 	);
 	const changedMapPickingStyle =
 		existingStyle !== args.mapPickingStyle ||
-		!R.isDeepEqual(existingSettings.teamPick ?? null, teamPick ?? null);
+		!R.isDeepEqual(
+			existingSettings.teamPick ?? null,
+			settings.teamPick ?? null,
+		);
 
 	await trx
 		.updateTable("Tournament")
@@ -851,7 +910,7 @@ async function updateTournamentTables(
 		changedFormat ||
 		Progression.changedStartingBrackets(
 			existingSettings.bracketProgression,
-			args.bracketProgression,
+			settings.bracketProgression,
 		)
 	) {
 		await trx
@@ -860,6 +919,8 @@ async function updateTournamentTables(
 			.where("tournamentId", "=", tournamentId)
 			.execute();
 	}
+
+	return { isTest: existingSettings.isTest };
 }
 
 /**
@@ -903,10 +964,37 @@ async function resetTeamMapPicks(
 		.execute();
 }
 
+function buildTournamentSettings(
+	args: Omit<CreateArgs, "isFullTournament">,
+	{
+		isTest,
+		autoAssignStations,
+	}: Pick<Tables["Tournament"]["settings"], "isTest" | "autoAssignStations">,
+): Tables["Tournament"]["settings"] {
+	invariant(args.bracketProgression, "Expected bracketProgression");
+
+	return {
+		bracketProgression: args.bracketProgression,
+		isRanked: args.isRanked,
+		isTest,
+		autoAssignStations,
+		isLeague: args.isLeague,
+		isDraft: args.isDraft,
+		isInvitational: args.isInvitational,
+		enableSubs: args.enableSubs,
+		autonomousSubs: args.autonomousSubs,
+		regClosesAt: args.regClosesAt,
+		requireInGameNames: args.requireInGameNames,
+		minMembersPerTeam: args.minMembersPerTeam,
+		maxMembersPerTeam: args.maxMembersPerTeam,
+		teamPick: teamPickSettings(args),
+	};
+}
+
 function teamPickSettings(
-	args: Pick<CreateArgs, "mapPickingStyle" | "teamPick" | "isFullTournament">,
+	args: Pick<CreateArgs, "mapPickingStyle" | "teamPick">,
 ) {
-	if (!args.isFullTournament || args.mapPickingStyle !== "AUTO") {
+	if (args.mapPickingStyle !== "AUTO") {
 		return undefined;
 	}
 
@@ -941,6 +1029,10 @@ function insertBadges(
 		.execute();
 }
 
+/**
+ * Replaces the reported results and participant count of a calendar event. Players who highlighted the result on
+ * their profile keep the highlight if they are still in the results.
+ */
 export function upsertReportedScores(args: {
 	eventId: number;
 	participantCount: number;
@@ -961,6 +1053,20 @@ export function upsertReportedScores(args: {
 			})
 			.where("id", "=", args.eventId)
 			.execute();
+
+		const highlighterIds = (
+			await trx
+				.selectFrom("UserResultHighlight")
+				.innerJoin(
+					"CalendarEventResultTeam",
+					"CalendarEventResultTeam.id",
+					"UserResultHighlight.teamId",
+				)
+				.select("UserResultHighlight.userId")
+				.where("CalendarEventResultTeam.eventId", "=", args.eventId)
+				.execute()
+		).map((highlight) => highlight.userId);
+
 		await trx
 			.deleteFrom("CalendarEventResultTeam")
 			.where("eventId", "=", args.eventId)
@@ -989,6 +1095,18 @@ export function upsertReportedScores(args: {
 		);
 
 		await trx.insertInto("CalendarEventResultPlayer").values(players).execute();
+
+		const keptHighlights = R.unique(highlighterIds).flatMap((userId) => {
+			const player = players.find((candidate) => candidate.userId === userId);
+			return player ? [{ userId, teamId: player.teamId }] : [];
+		});
+
+		if (keptHighlights.length > 0) {
+			await trx
+				.insertInto("UserResultHighlight")
+				.values(keptHighlights)
+				.execute();
+		}
 	});
 }
 
@@ -1019,7 +1137,45 @@ async function upsertMapPool(
 		.execute();
 }
 
+type CalendarEventVenueArgs = Omit<Tables["CalendarEventVenue"], "eventId">;
+
+/**
+ * Sets where the event is held in person, `null` makes it an online event. Exported for the venue factory, the app sets it via `insert` / `update`.
+ * @internal
+ */
+export async function upsertVenue(
+	{
+		eventId,
+		venue,
+	}: {
+		eventId: number;
+		venue: CalendarEventVenueArgs | null;
+	},
+	executor: Kysely<DB> = db,
+) {
+	if (!venue) {
+		await executor
+			.deleteFrom("CalendarEventVenue")
+			.where("eventId", "=", eventId)
+			.execute();
+		return;
+	}
+
+	await executor
+		.insertInto("CalendarEventVenue")
+		.values({ ...venue, eventId })
+		.onConflict((oc) => oc.column("eventId").doUpdateSet(venue))
+		.execute();
+}
+
 /** Deletes the event, and its tournament if it has one. */
 export function deleteById(eventId: number) {
 	return db.deleteFrom("CalendarEvent").where("id", "=", eventId).execute();
+}
+
+/** The latest bracket start time of the joined `Tournament`'s progression, `null` when none has one. */
+function latestBracketStartTime() {
+	return sql<
+		number | null
+	>`(select max(json_extract("bracket"."value", '$.startTime')) from json_each("Tournament"."settings", '$.bracketProgression') as "bracket")`;
 }

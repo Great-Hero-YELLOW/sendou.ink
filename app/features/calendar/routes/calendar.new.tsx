@@ -1,10 +1,10 @@
 import clsx from "clsx";
 import { addMilliseconds, roundToNearestHours } from "date-fns";
-import { SquareArrowOutUpRight, Trash } from "lucide-react";
+import { CircleCheck, SquareArrowOutUpRight, Trash } from "lucide-react";
 import * as React from "react";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import type { MetaFunction } from "react-router";
-import { Link, useLoaderData, useNavigate } from "react-router";
+import { Link, useLoaderData, useNavigate, useNavigation } from "react-router";
 import { Alert } from "~/components/Alert";
 import { SendouButton } from "~/components/elements/Button";
 import {
@@ -18,6 +18,7 @@ import { Label } from "~/components/Label";
 import { LocaleTime } from "~/components/LocaleTime";
 import { Main } from "~/components/Main";
 import { useMapPoolQuickFill } from "~/components/MapPoolPicker";
+import { TIMEZONES } from "~/features/lfg/lfg-constants";
 import { MapPool } from "~/features/map-list-generator/core/map-pool";
 import * as TeamPick from "~/features/tournament/core/TeamPick";
 import type {
@@ -33,13 +34,19 @@ import {
 	SendouForm,
 	useFormFieldContext,
 	useFormSteps,
+	useFormWallClockZone,
 } from "~/form/SendouForm";
+import type { AddressSearchFieldOptions, SelectOption } from "~/form/types";
 import { errorMessageId } from "~/form/utils";
 import { useDateTimeFormat } from "~/hooks/intl/useDateTimeFormat";
 import { rankedModesShort } from "~/modules/in-game-lists/modes";
 import type { ModeShort } from "~/modules/in-game-lists/types";
 import { useHasRole } from "~/modules/permissions/hooks";
-import { databaseTimestampToDate } from "~/utils/dates";
+import {
+	databaseTimestampToDate,
+	localTimeZone,
+	zonesReadSameClock,
+} from "~/utils/dates";
 import { metaTags, type SerializeFrom } from "~/utils/remix";
 import type { SendouRouteHandle } from "~/utils/remix.server";
 import {
@@ -53,10 +60,14 @@ import {
 	calendarNewBaseSchema,
 	calendarNewSchema,
 	customTeamPickPool,
+	type FilledVenueName,
 	type TeamPickCountsFormValue,
 	TOURNAMENT_FORM_STEPS,
 	teamPickSettingsFromFormValues,
 	tournamentTagsField,
+	valuesMovedWithStartTime,
+	venueNameAfterAddressPick,
+	venueTimeZoneFromFormValues,
 } from "../calendar-new-schemas";
 import {
 	type BracketFormValue,
@@ -65,8 +76,9 @@ import {
 	shiftBracketStartTimes,
 } from "../calendar-progression-form";
 import { calendarNewSearchParams } from "../calendar-search-params";
-import type { CalendarEventTag } from "../calendar-types";
 import { BracketProgressionBuilder } from "../components/BracketProgressionBuilder";
+import { VenueTimeNotice } from "../components/VenueTimeNotice";
+import * as CalendarEvent from "../core/CalendarEvent";
 import { loader } from "../loaders/calendar.new.server";
 
 export { action, loader };
@@ -89,6 +101,11 @@ export const meta: MetaFunction<typeof loader> = (args) => {
 export const handle: SendouRouteHandle = {
 	i18n: ["calendar", "game-misc", "tournament"],
 };
+
+const TIMEZONE_OPTIONS: SelectOption[] = TIMEZONES.map((timezone) => ({
+	value: timezone,
+	label: timezone,
+}));
 
 const useBaseEvent = () => {
 	const { eventToEdit, eventToCopy } = useLoaderData<typeof loader>();
@@ -161,6 +178,7 @@ export default function CalendarNewEventPage() {
 					fullWidth
 					steps={data.isAddingTournament ? TOURNAMENT_FORM_STEPS : undefined}
 					submitOnEveryStep={Boolean(data.eventToEdit)}
+					timeZone={venueTimeZoneFromFormValues}
 				>
 					{data.isAddingTournament ? (
 						<TournamentSteps />
@@ -228,6 +246,18 @@ function useDefaultValues() {
 			? String(baseEvent.organization.id)
 			: null,
 		rules: baseEvent?.rules ?? "",
+		isLan: Boolean(baseEvent?.venue),
+		venueAddress: baseEvent?.venue
+			? {
+					address: baseEvent.venue.address,
+					city: baseEvent.venue.city,
+					countryCode: baseEvent.venue.countryCode,
+					latitude: baseEvent.venue.latitude,
+					longitude: baseEvent.venue.longitude,
+				}
+			: null,
+		venueName: baseEvent?.venue?.name ?? "",
+		venueTimezone: baseEvent?.venue?.timezone ?? null,
 		date: data.isAddingTournament
 			? []
 			: (data.eventToEdit?.startTimes?.map((t) =>
@@ -239,7 +269,9 @@ function useDefaultValues() {
 			? ""
 			: (data.eventToEdit?.bracketUrl ?? ""),
 		discordInviteCode: baseEvent?.discordInviteCode ?? "",
-		tags: (baseEvent?.tags ?? []).filter(isPickableTag),
+		tags: (baseEvent?.tags ?? []).filter(
+			(tag) => !CalendarEvent.isDerivedTag(tag),
+		),
 		badges: baseEvent?.badgePrizes?.map((b) => b.id) ?? [],
 		trophyId: baseEvent?.trophy?.id ?? null,
 		avatarImgId: existingImage(
@@ -261,7 +293,6 @@ function useDefaultValues() {
 		brackets,
 		progression: bracketProgressionValues.progression,
 		isRanked: settings?.isRanked ?? true,
-		enableNoScreenToggle: settings?.enableNoScreenToggle ?? true,
 		enableSubs: settings?.enableSubs ?? true,
 		autonomousSubs: settings?.autonomousSubs ?? true,
 		requireInGameNames: settings?.requireInGameNames ?? false,
@@ -276,6 +307,7 @@ function CopyTournamentPicker() {
 	const { t } = useTranslation(["calendar"]);
 	const { recentTournaments, eventToCopy } = useLoaderData<typeof loader>();
 	const navigate = useNavigate();
+	const navigation = useNavigation();
 	const [eventId, setEventId] = React.useState(() =>
 		eventToCopy &&
 		recentTournaments?.some((event) => event.id === eventToCopy.eventId)
@@ -289,6 +321,12 @@ function CopyTournamentPicker() {
 	});
 
 	if (!recentTournaments || recentTournaments.length === 0) return null;
+
+	const isCopying =
+		navigation.state === "loading" &&
+		calendarNewSearchParams.parse(
+			new URLSearchParams(navigation.location.search),
+		).copyEventId !== null;
 
 	return (
 		<SendouSection gap="lg" title={t("calendar:newTournament.copy")}>
@@ -312,6 +350,7 @@ function CopyTournamentPicker() {
 					<SendouButton
 						variant="outlined"
 						isDisabled={!eventId}
+						isPending={isCopying}
 						testId="use-template-button"
 						onClick={() =>
 							navigate(
@@ -324,9 +363,23 @@ function CopyTournamentPicker() {
 						{t("calendar:newTournament.copyButton")}
 					</SendouButton>
 				</div>
-				<FormMessage type="info">
-					{t("calendar:newTournament.copyInfo")}
-				</FormMessage>
+				{eventToCopy ? (
+					<FormMessage type="info" className={styles.copiedMessage}>
+						<CircleCheck className={styles.copiedIcon} aria-hidden />
+						<span>
+							<Trans
+								t={t}
+								i18nKey="calendar:newTournament.copied"
+								values={{ name: eventToCopy.name }}
+								components={{ name: <b /> }}
+							/>
+						</span>
+					</FormMessage>
+				) : (
+					<FormMessage type="info">
+						{t("calendar:newTournament.copyInfo")}
+					</FormMessage>
+				)}
 			</div>
 		</SendouSection>
 	);
@@ -344,8 +397,9 @@ function CalendarEventFields() {
 			{data.organizations.length > 0 ? (
 				<FormField name="organizationId" options={organizationOptions} />
 			) : null}
+			<VenueFields />
 			<FormField name="date" />
-			<FormField name="bracketUrl" />
+			<FormField name="bracketUrl" required />
 			<FormField name="discordInviteCode" />
 			<FormField name="tags" />
 			{data.badgeOptions.length > 0 ? (
@@ -359,30 +413,23 @@ function CalendarEventFields() {
 function TournamentSteps() {
 	const { t } = useTranslation(["calendar", "forms"]);
 	const data = useLoaderData<typeof loader>();
-	const { values, setValueFromPrev } = useFormFieldContext();
+	const { values, setValue } = useFormFieldContext();
 	const organizationOptions = useOrganizationOptions();
 
 	const isEditing = Boolean(data.eventToEdit);
 	const isInvitational = Boolean(values.isInvitational);
 
-	// registration keeps closing the same time before the start, e.g. when a copy is moved to its new date
-	const keepRegClosesAtDistanceToStart = (newStartTime: unknown) => {
-		const previousStartTime = values.startTime;
-		if (
-			!(previousStartTime instanceof Date) ||
-			!(newStartTime instanceof Date)
-		) {
-			return;
-		}
+	const keepDistancesToStart = (newStartTime: unknown) => {
+		const moved = valuesMovedWithStartTime({
+			previousStartTime: values.startTime,
+			newStartTime,
+			regClosesAt: values.regClosesAt,
+			brackets: values.brackets as BracketFormValue[],
+		});
+		if (!moved) return;
 
-		setValueFromPrev("regClosesAt", (regClosesAt) =>
-			regClosesAt instanceof Date
-				? addMilliseconds(
-						regClosesAt,
-						newStartTime.getTime() - previousStartTime.getTime(),
-					)
-				: regClosesAt,
-		);
+		setValue("regClosesAt", moved.regClosesAt);
+		setValue("brackets", moved.brackets);
 	};
 
 	return (
@@ -390,11 +437,12 @@ function TournamentSteps() {
 			<FormStep name="basics">
 				<div className={styles.stepColumn}>
 					{isEditing ? null : <CopyTournamentPicker />}
-					<FormField name="name" />
+					<FormField name="name" autoFocus={Boolean(data.eventToCopy)} />
+					<VenueFields />
 					<FormField
 						name="startTime"
 						required
-						onValueChange={keepRegClosesAtDistanceToStart}
+						onValueChange={keepDistancesToStart}
 					/>
 					{isInvitational ? null : <FormField name="regClosesAt" />}
 					{data.organizations.length > 0 ? (
@@ -412,29 +460,21 @@ function TournamentSteps() {
 				<div className={styles.stepColumn}>
 					<SendouSection
 						gap="lg"
-						title={t("calendar:newTournament.section.teamSize")}
+						title={t("calendar:newTournament.section.rosters")}
 					>
 						<div className="stack md">
 							<MemberCountFields />
+							<FormField name="requireInGameNames" />
 						</div>
 					</SendouSection>
 					<SendouSection
 						gap="lg"
-						title={t("calendar:newTournament.section.registration")}
+						title={t("calendar:newTournament.section.registrationAndSubs")}
 					>
 						<div className="stack md">
 							<FormField name="isInvitational" />
-							<FormField name="requireInGameNames" />
 							{isInvitational ? null : <FormField name="enableSubs" />}
-						</div>
-					</SendouSection>
-					<SendouSection
-						gap="lg"
-						title={t("calendar:newTournament.section.duringTournament")}
-					>
-						<div className="stack md">
 							<FormField name="autonomousSubs" />
-							<FormField name="enableNoScreenToggle" />
 						</div>
 					</SendouSection>
 					<SendouSection
@@ -497,6 +537,7 @@ function TournamentReview() {
 	const data = useLoaderData<typeof loader>();
 	const { values } = useFormFieldContext();
 	const { steps, goToStep } = useFormSteps();
+	const wallClockZone = useFormWallClockZone();
 	const organizationOptions = useOrganizationOptions();
 
 	const fieldLabel = (
@@ -540,16 +581,18 @@ function TournamentReview() {
 						month: "short",
 						hour: "numeric",
 						minute: "numeric",
+						timeZone: wallClockZone,
 					}}
 				/>
 			) : null,
 			organizationName ?? null,
+			values.isLan ? (values.venueName as string) || null : null,
 		],
 		teams: [
 			`${playersCount}v${playersCount}`,
 			...enabledToggleLabels([
-				"isInvitational",
 				"requireInGameNames",
+				"isInvitational",
 				isInvitational ? null : "enableSubs",
 				"autonomousSubs",
 				"isRanked",
@@ -607,6 +650,75 @@ function TournamentReview() {
 	);
 }
 
+function VenueFields() {
+	const { t } = useTranslation(["forms"]);
+	const { eventToEdit, eventToCopy, isAddingTournament } =
+		useLoaderData<typeof loader>();
+	const { values, setValue } = useFormFieldContext();
+	const [filledVenueName, setFilledVenueName] = React.useState<FilledVenueName>(
+		{
+			name: eventToCopy?.venue?.name ?? "",
+			isCopied: true,
+		},
+	);
+	// a tournament can't switch between LAN and online after it's created
+	const isLanLocked = Boolean(eventToEdit) && isAddingTournament;
+	const timeZone = venueTimeZoneFromFormValues(values);
+	const savedTimeZone = eventToEdit
+		? (eventToEdit.venue?.timezone ?? localTimeZone())
+		: null;
+	// the times keep their wall clock, so a new zone moves them
+	const isTimeZoneChanged = Boolean(
+		savedTimeZone &&
+			!zonesReadSameClock(savedTimeZone, timeZone ?? localTimeZone()),
+	);
+
+	const addressOptions: AddressSearchFieldOptions = {
+		onAddressSelected: (address) => {
+			if (!address) return;
+
+			setValue("venueTimezone", address.timezone);
+
+			const { name, filledName } = venueNameAfterAddressPick({
+				currentName:
+					typeof values.venueName === "string" ? values.venueName : "",
+				filledName: filledVenueName,
+				placeName: address.placeName,
+			});
+			setValue("venueName", name);
+			setFilledVenueName(filledName);
+		},
+		tournamentId: eventToEdit?.tournamentId ?? undefined,
+	};
+
+	return (
+		<>
+			{isLanLocked ? null : <FormField name="isLan" />}
+			{values.isLan ? (
+				<>
+					<FormField name="venueAddress" options={addressOptions} required />
+					<FormField name="venueName" required />
+					<FormField name="venueTimezone" options={TIMEZONE_OPTIONS} required />
+					<VenueTimeNotice timeZone={timeZone} />
+				</>
+			) : null}
+			{isTimeZoneChanged ? (
+				<Alert variation="WARNING" tiny>
+					{t(
+						isAddingTournament
+							? "forms:datetime.venueTimeZoneChanged"
+							: "forms:datetime.venueTimeZoneChangedDates",
+						{
+							timeZone: timeZone ?? localTimeZone(),
+							previousTimeZone: savedTimeZone,
+						},
+					)}
+				</Alert>
+			) : null}
+		</>
+	);
+}
+
 function DescriptionField({ isTournament }: { isTournament: boolean }) {
 	const { t } = useTranslation(["forms"]);
 
@@ -616,6 +728,8 @@ function DescriptionField({ isTournament }: { isTournament: boolean }) {
 			{isTournament ? (
 				<FormMessage type="info">
 					{t("forms:bottomTexts.bioMarkdown")}
+					<br />
+					{t("forms:bottomTexts.trophyMacro")}
 				</FormMessage>
 			) : null}
 		</div>
@@ -746,7 +860,9 @@ function TrophyField({
 					</div>
 					{selectedTrophy ? (
 						<div className="stack md items-center">
-							<Trophy model={selectedTrophy.model} />
+							<div className={styles.trophyPreview}>
+								<Trophy model={selectedTrophy.model} />
+							</div>
 							<div className="stack horizontal md items-center">
 								<span>{selectedTrophy.name}</span>
 								<SendouButton
@@ -776,13 +892,6 @@ function MemberCountFields() {
 			) : null}
 		</>
 	);
-}
-
-/** The league tag is derived from the league setting, so the picker never holds it. */
-function isPickableTag(
-	tag: CalendarEventTag,
-): tag is Exclude<CalendarEventTag, "LEAGUE"> {
-	return tag !== "LEAGUE";
 }
 
 function DraftField() {

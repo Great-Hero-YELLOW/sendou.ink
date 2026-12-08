@@ -1,16 +1,28 @@
-import { useSortable } from "@dnd-kit/sortable";
+import {
+	type AnimateLayoutChanges,
+	defaultAnimateLayoutChanges,
+	useSortable,
+} from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import * as DragIds from "../core/DragIds";
 import type { TierListItem } from "../tier-list-maker-schemas";
-import { tierListItemId } from "../tier-list-maker-utils";
 import styles from "./DraggableItem.module.css";
 import { TierListItemImage } from "./TierListItemImage";
 
+/** An item entering or leaving the list mid-drag makes the others snap, otherwise the one it displaced slides over its placeholder. */
+const animateLayoutChanges: AnimateLayoutChanges = (args) =>
+	args.isSorting && args.previousItems !== args.items
+		? false
+		: defaultAnimateLayoutChanges(args);
+
 interface DraggableItemProps {
 	item: TierListItem;
+	/** An item of the pool is not a drop target of its own: the pool as a whole is. */
+	isInPool?: boolean;
 }
 
-export function DraggableItem({ item }: DraggableItemProps) {
-	const uniqueId = tierListItemId(item);
+export function DraggableItem({ item, isInPool = false }: DraggableItemProps) {
+	const uniqueId = DragIds.itemId(item);
 
 	const {
 		attributes,
@@ -21,6 +33,8 @@ export function DraggableItem({ item }: DraggableItemProps) {
 		isDragging,
 	} = useSortable({
 		id: uniqueId,
+		animateLayoutChanges,
+		disabled: { droppable: isInPool },
 	});
 
 	const style = {

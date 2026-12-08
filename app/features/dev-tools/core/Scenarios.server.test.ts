@@ -1,7 +1,13 @@
 import { describe, expect, test } from "vitest";
 import { db } from "~/db/sql";
+import { broadcastProgramSearchParams } from "~/features/broadcast/broadcast-search-params";
+import { findProgram } from "~/features/broadcast/broadcast-utils.server";
+import * as BroadcastHub from "~/features/broadcast/core/BroadcastHub.server";
+import { CAST_LAYOUT } from "~/features/broadcast-cast/broadcast-cast-layout.server";
 import * as LobbySet from "~/features/lobbies/core/LobbySet";
 import * as LobbyMatchRepository from "~/features/lobbies/LobbyMatchRepository.server";
+import { tournamentFromDB } from "~/features/tournament-bracket/core/Tournament.server";
+import * as TournamentStationRepository from "~/features/tournament-stations/TournamentStationRepository.server";
 import * as Scenarios from "./Scenarios.server";
 
 const userExists = async (userId: number) =>
@@ -66,6 +72,84 @@ describe("Scenarios.run", () => {
 
 			expect(typeof match.opponentOne?.id).toBe("number");
 			expect(typeof match.opponentTwo?.id).toBe("number");
+		},
+	);
+
+	test.each(["organizer", "streamer"])(
+		"tournament-broadcast lands a producer on the dashboard of a channel their OBS URL shows (%s)",
+		async (role) => {
+			const outcome = await Scenarios.run("tournament-broadcast", { role });
+			if (outcome.status !== "ok") throw new Error(outcome.status);
+
+			const [, , tournamentId, , slug] = outcome.result.path.split("/");
+			const tournament = await tournamentFromDB(Number(tournamentId));
+			const { key: programKey } = broadcastProgramSearchParams.parse(
+				new URL(outcome.result.links?.[0]?.path ?? "", "http://localhost"),
+			);
+			const program = await findProgram(programKey);
+
+			expect(
+				tournament.isOrganizerOrStreamer({ id: outcome.result.userId }),
+			).toBe(true);
+			expect(program?.userId).toBe(outcome.result.userId);
+			expect(program?.shows?.tournament.ctx.id).toBe(tournament.ctx.id);
+			expect(program?.shows?.channel.account).toBe(slug);
+		},
+	);
+
+	test("tournament-broadcast-design lands a producer on the design page of a channel the tournament casts on", async () => {
+		const outcome = await Scenarios.run("tournament-broadcast-design");
+		if (outcome.status !== "ok") throw new Error(outcome.status);
+
+		const [, , tournamentId, , slug, page] = outcome.result.path.split("/");
+		const tournament = await tournamentFromDB(Number(tournamentId));
+		const built = await BroadcastHub.buildState({
+			tournamentId: Number(tournamentId),
+			slug,
+			layout: CAST_LAYOUT,
+		});
+
+		expect(page).toBe("design");
+		expect(
+			tournament.isOrganizerOrStreamer({ id: outcome.result.userId }),
+		).toBe(true);
+		expect(built?.channel.account).toBe(slug);
+	});
+
+	test("tournament-lan lands a player on their match, queued on Station 1", async () => {
+		const outcome = await Scenarios.run("tournament-lan", { role: "player" });
+		if (outcome.status !== "ok") throw new Error(outcome.status);
+
+		const [, , tournamentId, , matchId] = outcome.result.path.split("/");
+		const [station] = await TournamentStationRepository.findAllByTournamentId(
+			Number(tournamentId),
+		);
+		const placements =
+			await TournamentStationRepository.findMatchPlacementsByTournamentId(
+				Number(tournamentId),
+			);
+
+		expect(station.name).toBe("Station 1");
+		expect(
+			placements.find((placement) => placement.stationId === station.id)
+				?.matchId,
+		).toBe(Number(matchId));
+	});
+
+	test.each(["organizer", "pool-captain"])(
+		"tournament-lan lands a %s on the stations board they can see",
+		async (role) => {
+			const outcome = await Scenarios.run("tournament-lan", { role });
+			if (outcome.status !== "ok") throw new Error(outcome.status);
+
+			const [, , tournamentId] = outcome.result.path.split("/");
+			const tournament = await tournamentFromDB(Number(tournamentId));
+
+			expect(outcome.result.path).toMatch(/\/admin\/board$/);
+			expect(tournament.isLan).toBe(true);
+			expect(
+				tournament.canSeeStationsBoard({ id: outcome.result.userId }),
+			).toBe(true);
 		},
 	);
 

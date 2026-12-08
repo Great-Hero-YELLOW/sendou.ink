@@ -1,6 +1,13 @@
 import * as R from "remeda";
 import type { Tables } from "~/db/tables";
 import { ADMIN_ID, STAFF_IDS } from "~/features/admin/admin-constants";
+import * as BroadcastRepository from "~/features/broadcast/BroadcastRepository.server";
+import {
+	broadcastDashboardPage,
+	tournamentBroadcastsPage,
+} from "~/features/broadcast/broadcast-urls";
+import * as CastChannel from "~/features/broadcast-cast/core/CastChannel";
+import * as LiveStream from "~/features/live-streams/core/LiveStream";
 import * as LobbyMatchRepository from "~/features/lobbies/LobbyMatchRepository.server";
 import * as LobbyRepository from "~/features/lobbies/LobbyRepository.server";
 import * as ScrimPostRepository from "~/features/scrims/ScrimPostRepository.server";
@@ -103,17 +110,16 @@ export async function resolveAll(roomIds: number[]): Promise<ResolvedRoom[]> {
 	const byType = (type: ChatRoomType) =>
 		rooms.filter((room) => room.type === type);
 
-	const resolved = (
-		await Promise.all([
-			resolveSqGroupRooms(byType("SQ_GROUP")),
-			resolveSqMatchRooms(byType("SQ_MATCH")),
-			resolveTournamentMatchRooms(byType("TOURNAMENT_MATCH")),
-			resolveTournamentTeamRooms(byType("TOURNAMENT_TEAM")),
-			resolveScrimRooms(byType("SCRIM")),
-			resolveLobbyRooms(byType("LOBBY")),
-			resolveLobbyTeamRooms(byType("LOBBY_TEAM")),
-		])
-	).flat();
+	const resolved = [
+		...(await resolveSqGroupRooms(byType("SQ_GROUP"))),
+		...(await resolveSqMatchRooms(byType("SQ_MATCH"))),
+		...(await resolveTournamentMatchRooms(byType("TOURNAMENT_MATCH"))),
+		...(await resolveTournamentTeamRooms(byType("TOURNAMENT_TEAM"))),
+		...(await resolveTournamentBroadcastRooms(byType("TOURNAMENT_BROADCAST"))),
+		...(await resolveScrimRooms(byType("SCRIM"))),
+		...(await resolveLobbyRooms(byType("LOBBY"))),
+		...(await resolveLobbyTeamRooms(byType("LOBBY_TEAM"))),
+	];
 
 	return resolved.sort((a, b) => a.roomId - b.roomId);
 }
@@ -240,6 +246,46 @@ async function resolveTournamentTeamRooms(
 		inactive: Boolean(owner.isFinalized),
 		isLookingForMembers: Boolean(owner.isLooking),
 	}));
+}
+
+async function resolveTournamentBroadcastRooms(
+	rooms: ChatRoomRow[],
+): Promise<ResolvedRoom[]> {
+	if (rooms.length === 0) return [];
+
+	const owners = await BroadcastRepository.findAllByChatRoomIds(
+		rooms.map((room) => room.id),
+	);
+
+	const organizers =
+		await TournamentRepository.findOrganizerPermissionsByTournamentIds(
+			R.unique(owners.map((owner) => owner.tournamentId)),
+		);
+
+	return joinOwners(rooms, owners, (owner) => {
+		// `undefined` once the cast account was removed from the tournament
+		const channel = CastChannel.list(owner.castAccounts).find((castChannel) =>
+			LiveStream.isSameAccount(castChannel, owner),
+		);
+
+		return {
+			titleParams: {
+				channelName: channel?.name ?? owner.account,
+				tournamentName: owner.tournamentName,
+			},
+			url: channel
+				? broadcastDashboardPage({
+						tournamentId: owner.tournamentId,
+						slug: channel.slug,
+					})
+				: tournamentBroadcastsPage(owner.tournamentId),
+			imageUrl: owner.logoUrl,
+			participantUserIds:
+				organizers.get(owner.tournamentId)?.MANAGE_MATCHES ?? [],
+			observerUserIds: [],
+			inactive: Boolean(owner.isFinalized) || !channel,
+		};
+	});
 }
 
 async function resolveScrimRooms(

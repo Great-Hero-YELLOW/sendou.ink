@@ -5,9 +5,11 @@ export const MESSAGE_MAX_LENGTH = 200;
 export const MESSAGE_MAX_RAW_LENGTH = 2_000;
 export const CHAT_MENTION_SOUND = "chat_mention";
 
-/** System message types that are broadcast for the moment they mark rather than persisted, and so must land unthrottled. */
-export const UNTHROTTLED_SYSTEM_MESSAGE_TYPES = [
-	"MATCH_STARTED",
-	"READY_CHECK_STARTED",
-	"LIKE_RECEIVED",
-] as const;
+/** How many custom stickers and emotes a supporter can have (deleted ones not counted) and how big each file can be. */
+export const CUSTOM_IMAGE_LIMITS = {
+	STICKER: { maxCount: 10, maxBytes: 512 * 1024 },
+	EMOTE: { maxCount: 10, maxBytes: 256 * 1024 },
+} as const;
+export const CUSTOM_STICKER_NAME_MAX_LENGTH = 32;
+export const CUSTOM_EMOTE_NAME_MIN_LENGTH = 2;
+export const CUSTOM_EMOTE_NAME_MAX_LENGTH = 32;

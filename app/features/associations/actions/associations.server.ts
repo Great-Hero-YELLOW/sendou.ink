@@ -4,8 +4,10 @@ import * as Association from "~/features/associations/core/Association";
 import { requireUser } from "~/features/auth/core/user.server";
 import { defineAction } from "~/form/define-action.server";
 import { requirePermission } from "~/modules/permissions/guards.server";
+import { LimitReachedError } from "~/utils/errors";
 import {
 	badRequestIfFalsy,
+	errorToast,
 	errorToastIfFalsy,
 	successToast,
 } from "~/utils/remix.server";
@@ -21,7 +23,7 @@ export const action = defineAction(
 			case "REMOVE_MEMBER": {
 				const association = await findAssociation(body.associationId);
 				const memberToRemove = badRequestIfFalsy(
-					association.members!.find((member) => member.id === body.userId),
+					association.members.find((member) => member.id === body.userId),
 				);
 
 				requirePermission(memberToRemove, "REMOVE");
@@ -41,7 +43,7 @@ export const action = defineAction(
 				);
 
 				errorToastIfFalsy(
-					association.members!.some(
+					association.members.some(
 						(member) => member.id === body.userId && member.role !== "ADMIN",
 					),
 					"Not a member of the association",
@@ -77,34 +79,29 @@ export const action = defineAction(
 			}
 			case "JOIN_ASSOCIATION": {
 				const associationToJoin = badRequestIfFalsy(
-					await AssociationRepository.findByInviteCode(body.inviteCode, {
-						withMembers: true,
-					}),
+					await AssociationRepository.findByInviteCode(body.inviteCode),
 				);
 				errorToastIfFalsy(
-					associationToJoin.members?.every((member) => member.id !== user.id),
+					associationToJoin.members.every((member) => member.id !== user.id),
 					"You are already a member of this association",
 				);
 				errorToastIfFalsy(
-					associationToJoin.members!.length <
+					associationToJoin.members.length <
 						ASSOCIATION.MAX_ASSOCIATION_MEMBER_COUNT,
 					"Association is full",
 				);
 
-				const maxAssociationCount = user.roles.includes("SUPPORTER")
-					? ASSOCIATION.MAX_COUNT_SUPPORTER
-					: ASSOCIATION.MAX_COUNT_REGULAR_USER;
-
-				errorToastIfFalsy(
-					(await AssociationRepository.findByMemberUserId(user.id)).actual
-						.length < maxAssociationCount,
-					`Regular users can only be a member of ${maxAssociationCount} associations (supporters ${ASSOCIATION.MAX_COUNT_SUPPORTER})`,
-				);
-
-				await AssociationRepository.insertMember({
-					userId: user.id,
-					associationId: associationToJoin.id,
-				});
+				try {
+					await AssociationRepository.insertMember({
+						userId: user.id,
+						associationId: associationToJoin.id,
+					});
+				} catch (error) {
+					if (error instanceof LimitReachedError) {
+						errorToast("You have reached the maximum number of associations");
+					}
+					throw error;
+				}
 
 				break;
 			}
@@ -113,7 +110,7 @@ export const action = defineAction(
 
 				const isAdmin = association.permissions.MANAGE.includes(user.id);
 				const newAdmin = isAdmin
-					? Association.resolveNewAdmin(association.members!)
+					? Association.resolveNewAdmin(association.members)
 					: null;
 
 				errorToastIfFalsy(
@@ -121,7 +118,7 @@ export const action = defineAction(
 					"You cannot leave an association you manage without a starred member to take over",
 				);
 
-				await AssociationRepository.handleMemberLeaving({
+				await AssociationRepository.deleteMember({
 					userId: user.id,
 					associationId: body.associationId,
 					newAdminUserId: newAdmin?.id,
@@ -139,9 +136,7 @@ export const action = defineAction(
 );
 
 async function findAssociation(associationId: number) {
-	return badRequestIfFalsy(
-		await AssociationRepository.findById(associationId, { withMembers: true }),
-	);
+	return badRequestIfFalsy(await AssociationRepository.findById(associationId));
 }
 
 async function requireAssociationPermission(

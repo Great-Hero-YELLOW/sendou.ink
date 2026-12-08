@@ -91,9 +91,9 @@ function EventCalendarCell({
 				[styles.calendarDayPrevious]: !date,
 				[styles.calendarDayToday]:
 					isHydrated &&
-					date?.getDate() === new Date().getDate() &&
-					date?.getMonth() === new Date().getMonth() &&
-					date?.getFullYear() === new Date().getFullYear(),
+					date?.getUTCDate() === new Date().getDate() &&
+					date?.getUTCMonth() === new Date().getMonth() &&
+					date?.getUTCFullYear() === new Date().getFullYear(),
 			})}
 		>
 			<div className={styles.calendarDayDate}>{date?.getUTCDate()}</div>
@@ -128,6 +128,7 @@ function MonthSelector({
 				variant="minimal"
 				aria-label="Previous month"
 				prefetch="intent"
+				preventScrollReset
 				to={tournamentOrganizationPage({
 					organizationSlug,
 					...(month === 0
@@ -150,6 +151,7 @@ function MonthSelector({
 				variant="minimal"
 				aria-label="Following month"
 				prefetch="intent"
+				preventScrollReset
 				to={tournamentOrganizationPage({
 					organizationSlug,
 					...(month === 11

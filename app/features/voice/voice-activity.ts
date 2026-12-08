@@ -30,7 +30,7 @@ export interface VoiceActivityParticipant {
 	speaking: boolean;
 	muted: boolean;
 	deafened: boolean;
-	/** Playback volume set for this user, 0-1. */
+	/** Playback volume set for this user, 0-2 (above 1 boosts them). */
 	volume: number;
 }
 
@@ -133,7 +133,10 @@ function useRealVoiceActivities(): VoiceActivity[] {
 	return rooms.flatMap((room) => {
 		const voiceRoom = voiceRoomsById.get(room.id) ?? null;
 		const roomCall = room === callRoom ? call : null;
-		if (!roomCall && !(voiceRoom?.available && voiceRoom.canJoin)) return [];
+		const isJoinable = voiceRoom
+			? voiceRoom.available && voiceRoom.canJoin
+			: room.voiceJoinable;
+		if (!roomCall && !isJoinable) return [];
 
 		return [
 			toVoiceActivity({
@@ -247,6 +250,10 @@ function voiceRoomTitle(room: ChatRoomListItem, t: TFunction<["common"]>) {
 			return t("common:chat.room.match", { id: room.titleParams.matchId });
 		case "TOURNAMENT_TEAM":
 			return room.titleParams.teamName;
+		case "TOURNAMENT_BROADCAST":
+			return t("common:chat.room.broadcast", {
+				channel: room.titleParams.channelName,
+			});
 		case "SCRIM":
 			return t("common:chat.room.scrim");
 		case "LOBBY":

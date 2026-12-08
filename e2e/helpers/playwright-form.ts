@@ -6,7 +6,12 @@ import type * as v from "valibot";
 import { getFormFieldMetadata } from "~/form/fields";
 import type { FormField, FormObjectSchema } from "~/form/types";
 import type { AnySyncSchema } from "~/utils/schema";
-import { dateInputValue, datetimeLocalValue } from "./playwright";
+import {
+	dateInputValue,
+	datetimeLocalValue,
+	setSwitch,
+	submit,
+} from "./playwright";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -133,20 +138,12 @@ export function createFormHelpers<T extends v.ObjectEntries>(
 
 		async check(name) {
 			const label = getLabel(String(name));
-			const locator = byLabel(label);
-			const isChecked = await locator.isChecked();
-			if (!isChecked) {
-				await locator.click({ force: true });
-			}
+			await setSwitch(byLabel(label), true);
 		},
 
 		async uncheck(name) {
 			const label = getLabel(String(name));
-			const locator = byLabel(label);
-			const isChecked = await locator.isChecked();
-			if (isChecked) {
-				await locator.click({ force: true });
-			}
+			await setSwitch(byLabel(label), false);
 		},
 
 		async checkItems(name, itemValues) {
@@ -181,7 +178,10 @@ export function createFormHelpers<T extends v.ObjectEntries>(
 
 		async select(name, optionValue) {
 			const label = getLabel(String(name));
-			const locator = byLabel(label);
+			// a select's listbox carries its label too until the closing popover settles
+			const locator = byLabel(label).and(
+				page.locator(':not([role="listbox"])'),
+			);
 			const tagName = await locator.evaluate((el) => el.tagName.toLowerCase());
 
 			const metadata = getFieldMetadata(String(name));
@@ -244,17 +244,21 @@ export function createFormHelpers<T extends v.ObjectEntries>(
 
 		async setImage(name, filePath) {
 			const label = getLabel(String(name));
-			await page.getByLabel(label).setInputFiles(filePath);
+			// the label also names the group around the picked image's preview
+			const fileInput = page
+				.locator('input[type="file"]')
+				.and(page.getByLabel(label));
+			await fileInput.setInputFiles(filePath);
 			await page
 				.getByRole("dialog", { name: "Edit image" })
 				.getByRole("button", { name: "Apply" })
 				.click();
 			// the crop is applied asynchronously, the file input goes away once the field holds the image
-			await page.getByLabel(label).waitFor({ state: "detached" });
+			await fileInput.waitFor({ state: "detached" });
 		},
 
 		async submit() {
-			await page.getByTestId(submitTestId).click();
+			await submit(page, submitTestId);
 		},
 	};
 }

@@ -17,12 +17,13 @@ import {
 	maxSecondsFor,
 	withDefaultCaps,
 } from "../core/clips/criteria";
-import { type ClipWindow, povDeathTimes } from "../core/clips/scoring";
+import { type ClipWindow, streakGame } from "../core/clips/scoring";
 import { buildScannerMatches } from "../core/match-builder";
 import { vodClipCriteriaPersisted } from "../scanner-persisted";
 import {
 	deleteVodClips,
 	listClips,
+	MAX_HISTORY_CLIPS,
 	type ScannerClip,
 	saveClip,
 } from "../store/clips";
@@ -32,7 +33,7 @@ import type { ScanEvent } from "./session-data";
 import { holdVisitLock, isThisVisitsVodClip, VISIT_ID } from "./visit";
 
 /** A file's clips: the best windows over the whole scan, as many as fit history's cap. */
-export const MAX_VOD_CLIPS = 20;
+export const MAX_VOD_CLIPS = MAX_HISTORY_CLIPS;
 
 export type VodClipsWork =
 	| { state: "cutting"; done: number; total: number }
@@ -128,10 +129,10 @@ async function cut(
 	const criteria = readVodClipCriteria();
 	const qualifying = buildScannerMatches(events, undefined, { unbacked: true })
 		.flatMap((built) =>
-			criteriaWindows(
-				{ kills: built.match.kills, deaths: povDeathTimes(built.sources) },
-				criteria,
-			).map((window) => ({ window, built })),
+			criteriaWindows(streakGame(built), criteria).map((window) => ({
+				window,
+				built,
+			})),
 		)
 		.sort((a, b) => b.window.score - a.window.score);
 	const wanted = qualifying.slice(0, MAX_VOD_CLIPS);

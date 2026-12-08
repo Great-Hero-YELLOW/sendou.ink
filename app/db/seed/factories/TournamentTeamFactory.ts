@@ -1,5 +1,7 @@
 import type { MapPool } from "~/features/map-list-generator/core/map-pool";
 import * as TournamentTeamRepository from "~/features/tournament/TournamentTeamRepository.server";
+import { addFakeTeams } from "~/features/tournament-admin/core/fakeTeams.server";
+import { tournamentFromDB } from "~/features/tournament-bracket/core/Tournament.server";
 import * as TournamentLFGRepository from "~/features/tournament-lfg/TournamentLFGRepository.server";
 import { invariant } from "~/utils/invariant";
 import { actAs } from "../core/actAs";
@@ -10,7 +12,7 @@ import * as ImageFactory from "./ImageFactory";
 
 type InsertArgs = Omit<
 	Parameters<typeof TournamentTeamRepository.insert>[0],
-	"userId" | "additionalMemberUserIds"
+	"userId"
 > & {
 	/** The team's members, the first of them its owner. */
 	memberUserIds: number[];
@@ -72,10 +74,19 @@ export const { create } = defineFactory({
 				...args,
 				avatarImgId,
 				userId: ownerUserId,
-				additionalMemberUserIds,
 			}),
 		);
 		invariant(team, "Owner is already in a team of the tournament");
+
+		for (const userId of additionalMemberUserIds) {
+			const joined = await actAs(ownerUserId, () =>
+				TournamentTeamRepository.join({ newTeamId: team.id, userId }),
+			);
+			invariant(
+				joined,
+				`User ${userId} is already in a team of the tournament`,
+			);
+		}
 
 		if (mapPool) {
 			await TournamentTeamRepository.upsertCounterpickMaps({
@@ -130,3 +141,18 @@ export const { create } = defineFactory({
 		}
 	},
 });
+
+/** Fills a test tournament with fake teams as its organizer does on the admin page; needs `UserFactory.createFakePlayerPool` first. */
+export async function createFakeTeams({
+	tournamentId,
+	count,
+}: {
+	tournamentId: number;
+	count: number;
+}) {
+	const tournament = await tournamentFromDB(tournamentId);
+
+	return actAs(tournament.ctx.author.id, () =>
+		addFakeTeams({ tournament, count }),
+	);
+}

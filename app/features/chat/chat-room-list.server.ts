@@ -1,4 +1,7 @@
 import * as R from "remeda";
+import type { Tables } from "~/db/tables";
+import * as PrivateUserNoteRepository from "~/features/sendouq/PrivateUserNoteRepository.server";
+import * as VoiceJoin from "~/features/voice/core/VoiceJoin.server";
 import { hasPermission } from "~/modules/permissions/utils";
 import type { CommonUser } from "~/utils/kysely.server";
 import * as ChatRepository from "./ChatRepository.server";
@@ -13,26 +16,39 @@ type MessageStats = Awaited<
 export async function resolveRoomList(user: {
 	id: number;
 }): Promise<ChatRoomListItem[]> {
-	const rooms = await ChatRoomResolver.findAllByUserId(user.id);
+	return roomListItems(await ChatRoomResolver.findAllByUserId(user.id), user);
+}
+
+/** Resolved rooms as the chat client lists them for the user, with unread stats and participants, in the order given. */
+export async function roomListItems(
+	rooms: ChatRoomResolver.ResolvedRoom[],
+	user: { id: number },
+): Promise<ChatRoomListItem[]> {
 	const messageStats = await ChatRepository.findMessageStatsByRoomIds(
 		user.id,
 		rooms.map((room) => room.roomId),
 	);
 	const participantsById = await findParticipantsById(rooms);
+	const noteSentiments =
+		await PrivateUserNoteRepository.findSentimentsByTargetIds({
+			authorId: user.id,
+			targetIds: [...participantsById.keys()],
+		});
 	const statsByRoomId = new Map(messageStats.map((row) => [row.roomId, row]));
+	const voiceJoinableRoomIds = await VoiceJoin.joinableRoomIds(rooms, user.id);
 
 	return rooms.map((room) =>
 		roomListItem(room, {
 			stats: statsByRoomId.get(room.roomId),
 			participantsById,
+			noteSentiments,
 			user,
+			voiceJoinable: voiceJoinableRoomIds.has(room.roomId),
 		}),
 	);
 }
 
-export async function findParticipantsById(
-	rooms: ChatRoomResolver.ResolvedRoom[],
-) {
+async function findParticipantsById(rooms: ChatRoomResolver.ResolvedRoom[]) {
 	const participants = await ChatRepository.findAllParticipantsByUserIds(
 		R.unique(rooms.flatMap((room) => room.participantUserIds)),
 	);
@@ -40,17 +56,20 @@ export async function findParticipantsById(
 	return new Map(participants.map((user) => [user.id, user]));
 }
 
-/** Shapes a resolved room into the list item the chat client consumes. */
-export function roomListItem(
+function roomListItem(
 	room: ChatRoomResolver.ResolvedRoom,
 	{
 		stats,
 		participantsById,
+		noteSentiments,
 		user,
+		voiceJoinable,
 	}: {
 		stats: MessageStats | undefined;
 		participantsById: Map<number, CommonUser>;
+		noteSentiments: Map<number, Tables["PrivateUserNote"]["sentiment"]>;
 		user: { id: number };
+		voiceJoinable: boolean;
 	},
 ): ChatRoomListItem {
 	return {
@@ -64,6 +83,12 @@ export function roomListItem(
 			const participant = participantsById.get(userId);
 			return participant ? [participant] : [];
 		}),
+		noteSentimentByUserId: Object.fromEntries(
+			room.participantUserIds.flatMap((userId) => {
+				const sentiment = noteSentiments.get(userId);
+				return sentiment ? [[userId, sentiment]] : [];
+			}),
+		),
 		labelByUserId: room.labelByUserId,
 		expiresAt: room.expiresAt,
 		inactive: room.inactive,
@@ -71,5 +96,6 @@ export function roomListItem(
 		unreadCount: stats?.unreadCount ?? 0,
 		latestMessageId: stats?.latestMessageId ?? null,
 		latestMessageAt: stats?.latestMessageCreatedAt ?? null,
+		voiceJoinable,
 	};
 }

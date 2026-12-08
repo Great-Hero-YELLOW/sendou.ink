@@ -2,7 +2,7 @@ import type { LoaderFunctionArgs } from "react-router";
 import * as R from "remeda";
 import * as AssociationsRepository from "~/features/associations/AssociationRepository.server";
 import { getUser } from "~/features/auth/core/user.server";
-import * as RosterSchedule from "~/features/availability/core/RosterSchedule.server";
+import * as ScheduleViews from "~/features/availability/core/ScheduleViews.server";
 import * as UserCardRepository from "~/features/user-card/UserCardRepository.server";
 import { databaseTimestampNow } from "~/utils/dates";
 import * as TeamRepository from "../../team/TeamRepository.server";
@@ -16,8 +16,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 	const user = getUser();
 
 	const associations = user
-		? await AssociationsRepository.findByMemberUserId(user?.id)
-		: null;
+		? await AssociationsRepository.findAllByMemberUserId(user.id)
+		: [];
 
 	const { weekdayTimes, weekendTimes, divs, useDefaults, associationId } =
 		scrimsSearchParams.parse(request);
@@ -32,9 +32,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
 	// a filter for an association the viewer is not in is ignored rather than showing an empty page
 	const associationFilter =
-		associations?.actual.find(
-			(association) => association.id === associationId,
-		) ?? null;
+		associations.find((association) => association.id === associationId) ??
+		null;
 
 	// the association filter narrows browsing only, the viewer's own and booked posts stay listed
 	const dividedPosts = dividePosts(
@@ -55,7 +54,9 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 		]),
 	);
 
-	const teams = user ? await TeamRepository.findAllByMemberUserId(user.id) : [];
+	const teams = user
+		? await TeamRepository.findAllByMemberUserId(user.id, { withMembers: true })
+		: [];
 
 	return {
 		...(await UserCardRepository.findAllByUserIds({
@@ -69,16 +70,10 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 			viewerId: user?.id ?? null,
 		}),
 		filters,
-		associationFilter: associationFilter
-			? { id: associationFilter.id, name: associationFilter.name }
-			: null,
-		associationOptions:
-			associations?.actual.map((association) => ({
-				id: association.id,
-				name: association.name,
-			})) ?? [],
+		associationFilter,
+		associationOptions: associations,
 		canSaveAsDefault:
-			user != null &&
+			user !== undefined &&
 			!R.isDeepEqual(
 				filters,
 				user.preferences?.defaultScrimsFilters ?? Scrim.defaultFilters(),
@@ -93,7 +88,7 @@ async function rosterAvailability({
 	viewerId,
 }: {
 	posts: Array<ScrimPost>;
-	teams: Awaited<ReturnType<typeof TeamRepository.findAllByMemberUserId>>;
+	teams: Awaited<ReturnType<typeof TeamRepository.findAllByMemberUserId<true>>>;
 	viewerId: number | null;
 }) {
 	const userIds = R.unique(
@@ -106,7 +101,7 @@ async function rosterAvailability({
 	return {
 		/** Server clock, so that the shown fit does not change on hydration. */
 		now,
-		windows: await RosterSchedule.windowSchedules({
+		windows: await ScheduleViews.windowSchedules({
 			windows: posts.map((post) => ({
 				id: post.id,
 				...postSpan({ post, now }),

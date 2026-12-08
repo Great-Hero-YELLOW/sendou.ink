@@ -18,9 +18,13 @@ import type {
 	IngestContext,
 } from "./core/Scoreboards";
 import * as Scoreboards from "./core/Scoreboards";
+import * as StoredMatches from "./core/StoredMatches.server";
 
 const opponentOneId = sql<number>`"TournamentMatch"."opponentOne" ->> '$.id'`;
 const opponentTwoId = sql<number>`"TournamentMatch"."opponentTwo" ->> '$.id'`;
+const replayCode = sql<
+	string | null
+>`"IngestedMatch"."data" ->> '$.replayCode'`;
 
 /** Max playedAt distance for a stored match to load as a merge candidate; only bounds the query, Matches.isSameMatch checks content. */
 const MERGE_CANDIDATE_PLAYED_AT_WINDOW_DAYS = 1;
@@ -30,6 +34,9 @@ const MERGE_CANDIDATE_LIMIT = 50;
 
 /** Most stored matches a game report relinks: a match's players send a handful each within the window. */
 const UNLINKED_MATCHES_LIMIT = 100;
+
+/** Most stored matches of one capture loaded to fit a console clock offset: a long battle log browse. */
+const CAPTURED_MATCHES_LIMIT = 100;
 
 const LINKABLE_LOBBIES = SCANNER_LOBBIES.filter((lobby) =>
 	isLinkableLobby(lobby),
@@ -378,7 +385,9 @@ export async function findScoreboardsByTournamentMatchIds(
 			opponentOneId.as("opponentOneId"),
 			opponentTwoId.as("opponentTwoId"),
 			"IngestedMatch.data",
+			"IngestedMatch.timelines",
 			"IngestedMatch.povUserId",
+			"IngestedMatch.createdAt",
 		])
 		.where("TournamentMatchGameResult.matchId", "in", tournamentMatchIds)
 		.orderBy("TournamentMatchGameResult.matchId", "asc")
@@ -394,6 +403,7 @@ export async function findScoreboardsByTournamentMatchIds(
 		byGame.set(row.matchGameResultId, gameRows);
 	}
 
+	const now = new Date();
 	return [...byGame.values()].flatMap((gameRows) => {
 		const first = gameRows[0]!;
 		const loserTeamId =
@@ -405,11 +415,13 @@ export async function findScoreboardsByTournamentMatchIds(
 
 		const data = Scoreboards.deriveScoreboardData({
 			linked: gameRows.map((row) => ({
-				data: row.data,
+				data: StoredMatches.fromStored(row),
 				povUserId: row.povUserId,
+				createdAt: row.createdAt,
 			})),
 			winnerTeamId: first.winnerTeamId,
 			loserTeamId,
+			now,
 		});
 		if (!data) return [];
 
@@ -417,6 +429,64 @@ export async function findScoreboardsByTournamentMatchIds(
 			{ tournamentMatchId: first.matchId, mapIndex: first.number - 1, data },
 		];
 	});
+}
+
+/**
+ * Replay codes of a tournament's game results' linked ingests uploaded after `uploadedAfter` with their POV user,
+ * earliest link first per game; `createdAt` tells whether the code still opens (`ReplayCodes.isViewable`).
+ * Ingests without a POV user are left out.
+ */
+export function findReplayCodesByTournamentId({
+	tournamentId,
+	uploadedAfter,
+}: {
+	tournamentId: number;
+	/** Database timestamp, see `ReplayCodes.viewableUploadedAfter`. */
+	uploadedAfter: number;
+}) {
+	return (
+		db
+			.selectFrom("IngestedMatchLink")
+			.innerJoin(
+				"IngestedMatch",
+				"IngestedMatch.id",
+				"IngestedMatchLink.ingestedMatchId",
+			)
+			.innerJoin(
+				"TournamentMatchGameResult",
+				"TournamentMatchGameResult.id",
+				"IngestedMatchLink.tournamentMatchGameResultId",
+			)
+			.innerJoin(
+				"TournamentMatch",
+				"TournamentMatch.id",
+				"TournamentMatchGameResult.matchId",
+			)
+			.innerJoin(
+				"TournamentStage",
+				"TournamentStage.id",
+				"TournamentMatch.stageId",
+			)
+			.select([
+				"IngestedMatchLink.tournamentMatchGameResultId as matchGameResultId",
+				"IngestedMatch.povUserId",
+				replayCode.as("replayCode"),
+				"IngestedMatch.createdAt",
+			])
+			.where("TournamentStage.tournamentId", "=", tournamentId)
+			.where(replayCode, "is not", null)
+			// with the replay code, seeks the index of recent replay codes: those few, not the tournament's games, are read
+			.where("IngestedMatch.createdAt", ">", uploadedAfter)
+			.where("IngestedMatch.povUserId", "is not", null)
+			.orderBy("IngestedMatchLink.createdAt", "asc")
+			.orderBy("IngestedMatchLink.id", "asc")
+			.$narrowType<{
+				matchGameResultId: number;
+				povUserId: number;
+				replayCode: string;
+			}>()
+			.execute()
+	);
 }
 
 /** A SendouQ match's ingested scoreboards with 0-based map indexes, derived from each map's linked ingests. */
@@ -441,7 +511,9 @@ export async function findScoreboardsByGroupMatchId(groupMatchId: number) {
 			"GroupMatch.alphaGroupId",
 			"GroupMatch.bravoGroupId",
 			"IngestedMatch.data",
+			"IngestedMatch.timelines",
 			"IngestedMatch.povUserId",
+			"IngestedMatch.createdAt",
 		])
 		.where("GroupMatchMap.matchId", "=", groupMatchId)
 		.where("GroupMatchMap.winnerGroupId", "is not", null)
@@ -457,6 +529,7 @@ export async function findScoreboardsByGroupMatchId(groupMatchId: number) {
 		byMap.set(row.groupMatchMapId, mapRows);
 	}
 
+	const now = new Date();
 	return [...byMap.values()].flatMap((mapRows) => {
 		const first = mapRows[0]!;
 		const winnerGroupId = first.winnerGroupId!;
@@ -467,11 +540,13 @@ export async function findScoreboardsByGroupMatchId(groupMatchId: number) {
 
 		const data = Scoreboards.deriveScoreboardData({
 			linked: mapRows.map((row) => ({
-				data: row.data,
+				data: StoredMatches.fromStored(row),
 				povUserId: row.povUserId,
+				createdAt: row.createdAt,
 			})),
 			winnerTeamId: winnerGroupId,
 			loserTeamId: loserGroupId,
+			now,
 		});
 		if (!data) return [];
 
@@ -496,7 +571,9 @@ export async function findScoreboardsByLobbyId(lobbyId: number) {
 			"LobbyGame.index as mapIndex",
 			"LobbyGame.winnerSide",
 			"IngestedMatch.data",
+			"IngestedMatch.timelines",
 			"IngestedMatch.povUserId",
+			"IngestedMatch.createdAt",
 		])
 		.where("LobbySet.lobbyId", "=", lobbyId)
 		.where("LobbyGame.winnerSide", "is not", null)
@@ -512,18 +589,21 @@ export async function findScoreboardsByLobbyId(lobbyId: number) {
 		byGame.set(row.lobbyGameId, gameRows);
 	}
 
+	const now = new Date();
 	return [...byGame.values()].flatMap((gameRows) => {
 		const first = gameRows[0]!;
 		const winnerSide = first.winnerSide!;
 
 		const data = Scoreboards.deriveScoreboardData({
 			linked: gameRows.map((row) => ({
-				data: row.data,
+				data: StoredMatches.fromStored(row),
 				povUserId: row.povUserId,
+				createdAt: row.createdAt,
 			})),
 			winnerTeamId: LOBBY_SIDE_TEAM_ID[winnerSide],
 			loserTeamId:
 				LOBBY_SIDE_TEAM_ID[winnerSide === "ALPHA" ? "BRAVO" : "ALPHA"],
+			now,
 		});
 		if (!data) return [];
 
@@ -651,11 +731,12 @@ export async function findUnlinkedMatchesByHint({
 }) {
 	if (povUserIds.length === 0) return [];
 
-	return db
+	const rows = await db
 		.selectFrom("IngestedMatch")
 		.select([
 			"IngestedMatch.id",
 			"IngestedMatch.data",
+			"IngestedMatch.timelines",
 			"IngestedMatch.povUserId",
 		])
 		.where((eb) => {
@@ -697,6 +778,39 @@ export async function findUnlinkedMatchesByHint({
 		.orderBy("IngestedMatch.playedAt", "asc")
 		.limit(UNLINKED_MATCHES_LIMIT)
 		.execute();
+
+	return rows.map((row) => ({
+		id: row.id,
+		data: StoredMatches.fromStored(row),
+		povUserId: row.povUserId,
+	}));
+}
+
+/** The POV user's matches stored between the timestamps, without their timelines, at most `CAPTURED_MATCHES_LIMIT`. */
+export async function findMatchesCreatedBetween({
+	povUserId,
+	createdFrom,
+	createdTo,
+}: {
+	povUserId: number;
+	/** database timestamp (seconds) */
+	createdFrom: number;
+	/** database timestamp (seconds) */
+	createdTo: number;
+}) {
+	const rows = await db
+		.selectFrom("IngestedMatch")
+		.select("IngestedMatch.data")
+		.where("IngestedMatch.povUserId", "=", povUserId)
+		.where("IngestedMatch.createdAt", ">=", createdFrom)
+		.where("IngestedMatch.createdAt", "<=", createdTo)
+		.orderBy("IngestedMatch.createdAt", "asc")
+		.limit(CAPTURED_MATCHES_LIMIT)
+		.execute();
+
+	return rows.map((row) =>
+		StoredMatches.fromStored({ data: row.data, timelines: null }),
+	);
 }
 
 /** The matches the user stored in the last hour and the size of those stored in the last day, as the ingest quota counts them. */
@@ -719,7 +833,12 @@ export async function findIngestQuotaUsage({
 				.filterWhere("createdAt", ">=", hourStart)
 				.as("matchesInHour"),
 			eb.fn
-				.coalesce(eb.fn.sum<number>(eb.fn("length", ["data"])), sql.lit(0))
+				.coalesce(
+					eb.fn.sum<number>(
+						sql`length("data") + coalesce(length("timelines"), 0)`,
+					),
+					sql.lit(0),
+				)
 				.as("bytesInDay"),
 		])
 		.where("povUserId", "=", povUserId)
@@ -829,6 +948,7 @@ async function addOrMergeMatch(
 		.select([
 			"id",
 			"data",
+			"timelines",
 			"tournamentIdHint",
 			"groupMatchIdHint",
 			"lobbySetIdHint",
@@ -837,7 +957,11 @@ async function addOrMergeMatch(
 		.executeTakeFirst();
 	if (identical) {
 		await backfillHints(trx, identical, hints);
-		return { id: identical.id, data: identical.data, outcome: "unchanged" };
+		return {
+			id: identical.id,
+			data: StoredMatches.fromStored(identical),
+			outcome: "unchanged",
+		};
 	}
 
 	const stored = await findMergeCandidate(trx, {
@@ -852,7 +976,7 @@ async function addOrMergeMatch(
 				povUserId,
 				submitterUserId,
 				playedAt: toDbTimestamp(canonical.playedAt),
-				data: JSON.stringify(canonical),
+				...storedColumns(canonical),
 				matchHash: hash,
 				...hints,
 			})
@@ -873,7 +997,7 @@ async function addOrMergeMatch(
 		.updateTable("IngestedMatch")
 		.set({
 			playedAt: toDbTimestamp(mergedCanonical.playedAt),
-			data: JSON.stringify(mergedCanonical),
+			...storedColumns(mergedCanonical),
 			matchHash: matchHash({ povUserId, match: mergedCanonical }),
 			tournamentIdHint: stored.tournamentIdHint ?? hints.tournamentIdHint,
 			groupMatchIdHint: stored.groupMatchIdHint ?? hints.groupMatchIdHint,
@@ -971,10 +1095,12 @@ async function findMergeCandidate(
 	if (unloadedIds.length > 0) {
 		const loaded = await trx
 			.selectFrom("IngestedMatch")
-			.select(["id", "data"])
+			.select(["id", "data", "timelines"])
 			.where("id", "in", unloadedIds)
 			.execute();
-		for (const row of loaded) storedDataById.set(row.id, row.data);
+		for (const row of loaded) {
+			storedDataById.set(row.id, StoredMatches.fromStored(row));
+		}
 	}
 
 	const sameMatchId = candidateIds.find((id) => {
@@ -1351,7 +1477,10 @@ async function linkedPlayerNamesByTarget(
 
 	for (const row of rows) {
 		if (row.targetId === null || result.has(row.targetId)) continue;
-		const names = Scoreboards.recognizablePlayerNames(row.data);
+		// names only, the timelines are left compressed
+		const names = Scoreboards.recognizablePlayerNames(
+			StoredMatches.fromStored({ data: row.data, timelines: null }),
+		);
 		if (names) result.set(row.targetId, names);
 	}
 
@@ -1602,4 +1731,10 @@ async function lobbySetRosters(setIds: number[]) {
 	}
 
 	return result;
+}
+
+function storedColumns(match: ScannerMatch) {
+	const { data, timelines } = StoredMatches.toStored(match);
+
+	return { data: JSON.stringify(data), timelines };
 }

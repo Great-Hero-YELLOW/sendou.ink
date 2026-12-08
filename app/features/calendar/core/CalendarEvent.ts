@@ -1,5 +1,13 @@
+/**
+ * Events as the calendar lists them (`CalendarEvent` of `calendar-types.ts`): calendar events and tournaments alike,
+ * each start time of a multi-day event its own entry. Their tags (some picked by the organizer, some derived),
+ * the calendar's filters splitting them into shown and hidden, their order within a time and the dates an event can
+ * be given.
+ */
 import { TZDate } from "@date-fns/tz";
 import { isWeekend } from "date-fns";
+import * as R from "remeda";
+import * as v from "valibot";
 import {
 	BEST_TIER_NUMBER,
 	WORST_TIER_NUMBER,
@@ -7,6 +15,8 @@ import {
 import { gamesShort, versusShort } from "~/modules/in-game-lists/games";
 import { modesShortWithSpecial } from "~/modules/in-game-lists/modes";
 import { assertType } from "~/utils/types";
+import { CALENDAR_EVENT } from "../calendar-constants";
+import { calendarFiltersSearchParamsSchema } from "../calendar-schemas";
 import type {
 	CalendarEvent,
 	CalendarEventTag,
@@ -22,12 +32,14 @@ const MEMBERS_PER_TEAM_BY_VERSUS_TAG = {
 
 type VersusTag = keyof typeof MEMBERS_PER_TEAM_BY_VERSUS_TAG;
 
+/** Every filter of the calendar, the keys of `CalendarFilters`. */
 export const FILTERS_KEYS = [
 	"preferredStartTime",
 	"tagsIncluded",
 	"tagsExcluded",
 	"isSendou",
 	"isRanked",
+	"hasTrophy",
 	"games",
 	"orgsIncluded",
 	"orgsExcluded",
@@ -48,6 +60,16 @@ export function isVersusTag(tag: CalendarEventTag): tag is VersusTag {
 	return Object.hasOwn(MEMBERS_PER_TEAM_BY_VERSUS_TAG, tag);
 }
 
+/** Whether no event stores the tag, it's derived instead: LEAGUE from the league setting, LAN from having a venue. */
+export function isDerivedTag(tag: CalendarEventTag): tag is "LEAGUE" | "LAN" {
+	return tag === "LEAGUE" || tag === "LAN";
+}
+
+/** Tags an organizer picks by hand, every tag but the {@link isDerivedTag derived} ones. */
+export const PICKABLE_TAGS = CALENDAR_EVENT.TAGS.filter(
+	(tag) => !isDerivedTag(tag),
+);
+
 /** The tag telling the team size of a tournament with the given minimum members per team, null for 4v4. */
 export function versusTag(minMembersPerTeam: number): VersusTag | null {
 	for (const [tag, membersPerTeam] of Object.entries(
@@ -59,25 +81,26 @@ export function versusTag(minMembersPerTeam: number): VersusTag | null {
 	return null;
 }
 
-/** Default empty calendar filters. */
+/** Biggest first: sorts events by their team count weighted by team size, so a 4v4 of 16 teams beats a 1v1 of 32 players. */
+export function compareByTeamCount(a: CalendarEvent, b: CalendarEvent) {
+	return b.normalizedTeamCount - a.normalizedTeamCount;
+}
+
+/** Earliest date an event can be given: the release of Splatoon, the first game. */
+export function earliestDate() {
+	return new Date(Date.UTC(2015, 4, 28));
+}
+
+/** Latest date an event can be given: a year from now. */
+export function latestDate() {
+	const result = new Date();
+	result.setFullYear(result.getFullYear() + 1);
+	return result;
+}
+
+/** Default empty calendar filters, the fallbacks of {@link calendarFiltersSearchParamsSchema}. */
 export function defaultFilters(): CalendarFilters {
-	return {
-		preferredStartTime: "ANY",
-		tagsIncluded: [],
-		tagsExcluded: [],
-		isSendou: false,
-		isRanked: false,
-		games: [...gamesShort],
-		modes: [...modesShortWithSpecial],
-		preferredVersus: [...versusShort],
-		modesExact: false,
-		orgsIncluded: [],
-		orgsExcluded: [],
-		authorIdsExcluded: [],
-		minTeamCount: 0,
-		minTier: BEST_TIER_NUMBER,
-		maxTier: WORST_TIER_NUMBER,
-	};
+	return R.clone(v.parse(calendarFiltersSearchParamsSchema, {}));
 }
 
 const defaultFiltersString = filtersToString(defaultFilters());
@@ -177,13 +200,20 @@ function matchesFilter(
 
 			return event.isRanked === true;
 		}
+		case "hasTrophy": {
+			if (filters[key] !== true) {
+				return true;
+			}
+
+			return event.trophyId !== null;
+		}
 		case "tagsIncluded": {
 			const tags = filters[key];
 			if (tags.length === 0) {
 				return true;
 			}
 
-			return event.tags.some((tag) => tags.includes(tag));
+			return tagsWithVenue(event).some((tag) => tags.includes(tag));
 		}
 		case "tagsExcluded": {
 			const tags = filters[key];
@@ -191,7 +221,7 @@ function matchesFilter(
 				return true;
 			}
 
-			return !event.tags.some((tag) => tags.includes(tag));
+			return !tagsWithVenue(event).some((tag) => tags.includes(tag));
 		}
 		case "games": {
 			const games = filters[key];
@@ -333,4 +363,9 @@ function orgNameMatches({
 	value: string;
 }) {
 	return orgName.trim().toLowerCase() === value.trim().toLowerCase();
+}
+
+// a venue is a virtual LAN tag, cards show it as the venue chip instead
+function tagsWithVenue(event: CalendarEvent): Array<CalendarEventTag> {
+	return event.venue ? [...event.tags, "LAN"] : event.tags;
 }

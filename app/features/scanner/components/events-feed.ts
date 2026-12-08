@@ -26,12 +26,11 @@ import {
 	expiredCompactedSessionKeys,
 	SESSION_COMPACT_AFTER_MS,
 	SESSION_GAP_MS,
-	type SessionSummary,
 	sessionByKey,
 	sessionKey,
-	sessionSummary,
 	splitSessions,
 } from "../core/sessions";
+import type { ScannerClip } from "../store/clips";
 import {
 	type CompactedMatch,
 	compactedBuilt,
@@ -57,7 +56,6 @@ export interface LiveSession {
 	built: BuiltMatch<StoredEvent>[];
 	/** `built` plus the unbacked kill-feed stretches (match-builder.ts), chronological — clip material only */
 	clipMatches: BuiltMatch<StoredEvent>[];
-	summary: SessionSummary;
 	startedAt: number;
 	endedAt: number;
 	/** stream second the session's positions count from */
@@ -71,6 +69,9 @@ export interface FeedSnapshot {
 }
 
 const EMPTY: FeedSnapshot = { loaded: false, sessions: [] };
+
+/** a game is "being read" while its newest event is this fresh */
+const READING_WINDOW_MS = 60_000;
 
 /** How far behind the last read's start the next one reaches: a save stamped just before a read can commit just after it. */
 const READ_OVERLAP_MS = 5_000;
@@ -208,6 +209,34 @@ export function findSession(
 	return sessionByKey(feed.sessions, key);
 }
 
+/** The live clips cut in `session`, whichever bucket holds them. */
+export function sessionClips(
+	feed: FeedSnapshot,
+	session: LiveSession | null,
+	clips: readonly ScannerClip[],
+): ScannerClip[] {
+	if (!session) return [];
+	return clips.filter(
+		(clip) =>
+			clip.source.kind === "live" &&
+			findSession(feed, clip.source.sessionKey) === session,
+	);
+}
+
+/** Whether the session's newest game is still gathering events: no winner yet and the session's last event under a minute old. */
+export function isReadingGame(
+	session: LiveSession | null,
+	now = Date.now(),
+): boolean {
+	const newest = session?.built.at(-1);
+	return (
+		session !== null &&
+		newest !== undefined &&
+		newest.match.winner === null &&
+		now - session.endedAt < READING_WINDOW_MS
+	);
+}
+
 /**
  * Every session oldest first: the raw ones built from `rawEvents`, less those
  * this pass compacts, then the compacted ones retention keeps.
@@ -276,7 +305,6 @@ function addCompactedSessions(matches: readonly CompactedMatch[]): void {
 			events: built.flatMap((b) => b.sources).toSorted((a, b) => a.t - b.t),
 			built,
 			clipMatches: built,
-			summary: sessionSummary(built),
 			startedAt: session.key,
 			endedAt: session.endedAt,
 			originT: session.originT,
@@ -329,7 +357,6 @@ async function rawSessions(events: StoredEvent[]): Promise<LiveSession[]> {
 			events: sorted,
 			built,
 			clipMatches,
-			summary: sessionSummary(built),
 			startedAt: key,
 			endedAt: sessionEvents.at(-1)!.detectedAt,
 			originT: sorted[0]!.t,

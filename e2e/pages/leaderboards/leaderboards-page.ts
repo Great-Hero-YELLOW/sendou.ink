@@ -10,11 +10,10 @@ export class LeaderboardsPage {
 		this.page = page;
 		this.locators = {
 			noPlayersText: page.getByText("No players on the leaderboard yet"),
-			noTeamsText: page.getByText("No teams on the leaderboard yet"),
 			updateInfoText: page.getByText(
 				"Leaderboard is updated once every 30 minutes",
 			),
-			seasonSelect: page.getByRole("button", { name: /^Season \d+ Season$/ }),
+			seasonSelect: page.getByRole("button", { name: /^Season Season \d+$/ }),
 		};
 	}
 

@@ -11,7 +11,7 @@
 	text-align: end;
 	font-size: var(--font-2xs);
 	font-variant-numeric: tabular-nums;
-	color: var(--color-success);
+	color: var(--color-fg-success);
 }
 
 .errorBadge {
@@ -37,6 +37,17 @@
 	border-radius: var(--radius-field);
 	background-color: var(--color-bg-high);
 	font-weight: var(--weight-semi);
+}
+
+.broadcast {
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+}
+
+.broadcastIcon {
+	flex-shrink: 0;
+	color: var(--color-fg-accent);
 }
 
 .gameText {

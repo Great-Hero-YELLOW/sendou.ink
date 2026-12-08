@@ -83,7 +83,7 @@ export function ScrimPostCard({
 	}, [autoScrollIntoView, setPendingRequestPostId]);
 
 	return (
-		<div className={styles.card} ref={cardRef}>
+		<div className={styles.card} ref={cardRef} data-testid="scrim-post-card">
 			<div className={styles.header}>
 				<div className={styles.avatarContainer}>
 					<ScrimTeamAvatar
@@ -146,14 +146,19 @@ export function ScrimPostCard({
 				<ExpandableText text={post.text} className={styles.textContent} />
 			) : null}
 
-			{action === "REQUEST" || action === "VIEW_REQUEST" ? (
-				<ScrimFitStripe post={post} />
-			) : null}
+			<div className={styles.bottom}>
+				{action === "REQUEST" || action === "VIEW_REQUEST" ? (
+					<ScrimFitStripe post={post} />
+				) : null}
 
-			<div
-				className={clsx(styles.footer, isFilteredOut && styles.filteredFooter)}
-			>
-				<ScrimActionButtons action={action} post={post} key={action} />
+				<div
+					className={clsx(
+						styles.footer,
+						isFilteredOut && styles.filteredFooter,
+					)}
+				>
+					<ScrimActionButtons action={action} post={post} key={action} />
+				</div>
 			</div>
 		</div>
 	);
@@ -234,11 +239,13 @@ function ScrimTeamMemberRow({ user }: { user: ScrimPost["users"][number] }) {
 
 	return (
 		<UserCard userId={user.id} withMutualFriends>
-			<span className="stack horizontal sm items-center">
+			<span
+				className={clsx(styles.teamMember, "stack horizontal sm items-center")}
+			>
 				<NoteAvatar sentiment={cardData?.privateNote?.sentiment} size="xs">
 					<Avatar size="xxs" user={user} />
 				</NoteAvatar>
-				{user.username}
+				<span className="truncate">{user.username}</span>
 			</span>
 		</UserCard>
 	);
@@ -552,7 +559,10 @@ export function ScrimRequestCard({
 		: databaseTimestampToDate(postStartTime);
 
 	return (
-		<div className={clsx(styles.card, styles.requestCard)}>
+		<div
+			className={clsx(styles.card, styles.requestCard)}
+			data-testid="scrim-request-card"
+		>
 			<div className={styles.header}>
 				<div className={styles.avatarContainer}>
 					<ScrimTeamAvatar

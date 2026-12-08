@@ -84,6 +84,34 @@ describe("syncTournamentVods", () => {
 		expect(vods[0].account).toBe("player_stream");
 	});
 
+	test.each([
+		{ broadcasterType: "partner", retentionDays: 60 },
+		{ broadcasterType: "affiliate", retentionDays: 14 },
+		{ broadcasterType: "", retentionDays: 7 },
+	])(
+		"Twitch VOD of a $broadcasterType broadcaster is checked after $retentionDays days",
+		async ({ broadcasterType, retentionDays }) => {
+			await seedTournamentWithMatches();
+			await seedStreamer("player_stream", playerOf(firstMatch.winnerTeamId));
+
+			mockGetUsersByLogin.mockResolvedValue([
+				{
+					id: "twitch-1",
+					login: "player_stream",
+					broadcaster_type: broadcasterType,
+				},
+			]);
+			mockGetArchiveVideos.mockResolvedValue([twitchVideo()]);
+
+			await runProcessOneTournament();
+
+			const [vod] = await findAllVods();
+			expect(vod.checkAfter).toBe(
+				MATCH_START_SECONDS - 600 + retentionDays * 24 * 60 * 60,
+			);
+		},
+	);
+
 	test("cast account in TournamentStreamer without castedMatchHistory does NOT produce VODs", async () => {
 		await seedTournamentWithMatches();
 		await seedStreamer("caster_stream", null);
@@ -244,6 +272,7 @@ describe("syncTournamentVods", () => {
 				platformVideoId: "yt-video1",
 				timestampSeconds: 600 + 180,
 				viewCount: 50,
+				checkAfter: null,
 			},
 		]);
 	});
@@ -341,6 +370,50 @@ describe("syncTournamentVods", () => {
 		const vods = await findAllVods();
 		expect(vods).toHaveLength(0);
 		expect(mockGetUsersByLogin).not.toHaveBeenCalled();
+	});
+});
+
+describe("vodTimestampOffsetSeconds", () => {
+	test.each([
+		{
+			why: "bracket reset",
+			stageType: "double_elimination",
+			roundSection: "finals",
+			roundNumber: 2,
+			expected: 0,
+		},
+		{
+			why: "grand finals",
+			stageType: "double_elimination",
+			roundSection: "finals",
+			roundNumber: 1,
+			expected: 180,
+		},
+		{
+			why: "winners round 2",
+			stageType: "double_elimination",
+			roundSection: "winners",
+			roundNumber: 2,
+			expected: 180,
+		},
+		{
+			why: "losers round 2",
+			stageType: "double_elimination",
+			roundSection: "losers",
+			roundNumber: 2,
+			expected: 180,
+		},
+		{
+			why: "single elimination round 2",
+			stageType: "single_elimination",
+			roundSection: null,
+			roundNumber: 2,
+			expected: 180,
+		},
+	] as const)("$why -> $expected s", async ({ expected, ...match }) => {
+		const { vodTimestampOffsetSeconds } = await import("./syncTournamentVods");
+
+		expect(vodTimestampOffsetSeconds(match)).toBe(expected);
 	});
 });
 

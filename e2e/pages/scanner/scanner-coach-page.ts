@@ -1,7 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
-import type { DetectedEvent } from "~/features/scanner/core/detectors/types";
-import { buildScannerMatches } from "~/features/scanner/core/match-builder";
-import { sessionSummary } from "~/features/scanner/core/sessions";
+import type { DetectedEvent } from "~/features/scanner/core/events";
 import { scannerSearchParams } from "~/features/scanner/scanner-search-params";
 import { SCANNER_PAGE } from "~/utils/urls";
 import { expect, expectIsHydrated, navigate } from "../../helpers/playwright";
@@ -43,6 +41,7 @@ export class ScannerCoachPage {
 				.and(page.locator('[aria-haspopup="listbox"]')),
 			castPicker: main.getByText("Cast · coaching"),
 			notFound: main.getByText("This VoD is no longer saved."),
+			plannerButton: main.getByRole("button", { name: "Planner" }),
 		};
 	}
 
@@ -65,19 +64,14 @@ export class ScannerCoachPage {
 	 */
 	async seedScan({
 		name,
-		duration,
 		events,
 	}: {
 		name: string;
-		duration: number;
 		events: readonly DetectedEvent[];
 	}) {
 		const vod = {
 			name,
 			savedAt: Date.now(),
-			duration,
-			eventCount: events.length,
-			summary: sessionSummary(buildScannerMatches(events)),
 		};
 
 		await this.page.evaluate(

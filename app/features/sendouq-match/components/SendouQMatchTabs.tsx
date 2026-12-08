@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { MatchNotesTab } from "~/components/match-page/MatchNotesTab";
 import { MatchResultTab } from "~/components/match-page/MatchResultTab";
 import { MatchRosterTab } from "~/components/match-page/MatchRosterTab";
 import { MatchTabs } from "~/components/match-page/MatchTabs";
@@ -75,8 +76,11 @@ export function SendouQMatchTabs({ data }: { data: SendouQMatchLoaderData }) {
 		reporterSide !== null &&
 		reporterSide !== userSide;
 
-	const tabs: Array<"rosters" | "action" | "result"> = ["rosters"];
+	const notesMap = data.hasMapNotes ? currentMap : undefined;
+
+	const tabs: Array<"rosters" | "action" | "notes" | "result"> = ["rosters"];
 	if (showActionTab) tabs.push("action");
+	if (notesMap) tabs.push("notes");
 	if (isLocked || hasReportedMaps) tabs.push("result");
 
 	const alertTabs: Array<"action"> | undefined = viewerMustConfirmScore
@@ -85,28 +89,6 @@ export function SendouQMatchTabs({ data }: { data: SendouQMatchLoaderData }) {
 
 	return (
 		<MatchTabs tabs={tabs} alertTabs={alertTabs}>
-			{isLocked || hasReportedMaps ? (
-				<MatchResultTab
-					teams={resolveTimelineTeams(data.match, t)}
-					score={{ alpha: alphaWins, bravo: bravoWins }}
-					maps={resolveTimelineMaps(
-						data.match,
-						data.reportedWeapons,
-						data.ingestedScoreboards,
-					)}
-					spChanges={resolveTimelineSpChanges(data.match)}
-					isOngoing={!isLocked && hasReportedMaps}
-				>
-					{data.match.cancelRequestedByUserId ? (
-						<p className="text-lighter text-xxs text-center mt-4">
-							{t("q:match.canceled.detail", {
-								requester: resolveCancelRequesterUsername(data.match),
-								accepter: resolveCancelAccepterUsername(data.match),
-							})}
-						</p>
-					) : null}
-				</MatchResultTab>
-			) : null}
 			<MatchRosterTab
 				minMembersPerTeam={4}
 				canEditSubbedOut={[false, false]}
@@ -135,6 +117,29 @@ export function SendouQMatchTabs({ data }: { data: SendouQMatchLoaderData }) {
 					}
 					viewerSide={userSide}
 				/>
+			) : null}
+			{notesMap ? <MatchNotesTab stageId={notesMap.stageId} /> : null}
+			{isLocked || hasReportedMaps ? (
+				<MatchResultTab
+					teams={resolveTimelineTeams(data.match, t)}
+					score={{ alpha: alphaWins, bravo: bravoWins }}
+					maps={resolveTimelineMaps(
+						data.match,
+						data.reportedWeapons,
+						data.ingestedScoreboards,
+					)}
+					spChanges={resolveTimelineSpChanges(data.match)}
+					isOngoing={!isLocked && hasReportedMaps}
+				>
+					{data.match.cancelRequestedByUserId ? (
+						<p className="text-lighter text-xxs text-center mt-4">
+							{t("q:match.canceled.detail", {
+								requester: resolveCancelRequesterUsername(data.match),
+								accepter: resolveCancelAccepterUsername(data.match),
+							})}
+						</p>
+					) : null}
+				</MatchResultTab>
 			) : null}
 		</MatchTabs>
 	);

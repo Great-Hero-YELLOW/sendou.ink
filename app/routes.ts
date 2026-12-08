@@ -33,6 +33,14 @@ const devOnlyRoutes =
 				),
 				route("/feed-sources", "features/feed/routes/feed-sources.tsx"),
 				route(
+					"/plans/map-tool",
+					"features/map-planner/routes/plans.map-tool.tsx",
+				),
+				route(
+					"/plans/map-gallery",
+					"features/map-planner/routes/plans.map-gallery.tsx",
+				),
+				route(
 					"/lobbies/weapon-roll-test",
 					"features/lobbies/routes/lobbies.weapon-roll-test.tsx",
 				),
@@ -95,6 +103,8 @@ export default [
 
 	route("/user-card/edit", "features/user-card/routes/user-card.edit.tsx"),
 
+	route("/user-card/:id", "features/user-card/routes/user-card.$id.ts"),
+
 	route(
 		"/user-card/:id/friendship",
 		"features/user-card/routes/user-card.$id.friendship.ts",
@@ -108,6 +118,7 @@ export default [
 	route("/user-report/:id", "features/user-report/routes/user-report.$id.ts"),
 
 	route("/events", "features/calendar/routes/events.tsx"),
+	route("/events.ics", "features/calendar/routes/events.ics.tsx"),
 
 	route("/suspended", "features/ban/routes/suspended.tsx"),
 
@@ -180,6 +191,8 @@ export default [
 	...prefix("/calendar", [
 		index("features/calendar/routes/calendar.tsx"),
 		route("new", "features/calendar/routes/calendar.new.tsx"),
+		route("venue-search", "features/calendar/routes/calendar.venue-search.ts"),
+		route("lan-map", "features/calendar/routes/calendar.lan-map.tsx"),
 		route(":id", "features/calendar/routes/calendar.$id.tsx"),
 		route(
 			":id/report-winners",
@@ -193,6 +206,7 @@ export default [
 	route("/upload/admin", "features/img-upload/routes/upload.admin.tsx"),
 
 	route("/plans", "features/map-planner/routes/plans.tsx"),
+	route("/map-notes", "features/map-notes/routes/map-notes.ts"),
 
 	route("/analyzer", "features/build-analyzer/routes/analyzer.tsx"),
 
@@ -204,6 +218,14 @@ export default [
 	),
 
 	route("/to/search", "features/tournament/routes/to.search.ts"),
+	route(
+		"/to/:id/stations/display",
+		"features/tournament-stations/routes/to.$id.stations.display.tsx",
+	),
+	route(
+		"/to/:id/stations/display/stream",
+		"features/tournament-stations/routes/to.$id.stations.display.stream.ts",
+	),
 	route("/to/:id", "features/tournament/routes/to.$id.tsx", [
 		index("features/tournament/routes/to.$id.index.ts"),
 		route("info", "features/tournament/routes/to.$id.info.tsx"),
@@ -234,6 +256,11 @@ export default [
 				"brackets",
 				"features/tournament-admin/routes/to.$id.admin.brackets.tsx",
 			),
+			route(
+				"stations",
+				"features/tournament-admin/routes/to.$id.admin.stations.tsx",
+			),
+			route("board", "features/tournament-admin/routes/to.$id.admin.board.tsx"),
 			route("audit", "features/tournament-admin/routes/to.$id.admin.audit.tsx"),
 		]),
 		route("results", "features/tournament/routes/to.$id.results.tsx"),
@@ -242,6 +269,15 @@ export default [
 			"features/tournament/routes/to.$id.teams.$tid.comps.ts",
 		),
 		route("streams", "features/tournament/routes/to.$id.streams.tsx"),
+		route("broadcast", "features/broadcast-cast/routes/to.$id.broadcast.tsx"),
+		route(
+			"broadcast/:channel",
+			"features/broadcast-cast/routes/to.$id.broadcast.$channel.tsx",
+		),
+		route(
+			"broadcast/:channel/design",
+			"features/broadcast-cast/routes/to.$id.broadcast.$channel.design.tsx",
+		),
 
 		route("looking", "features/tournament-lfg/routes/to.$id.looking.tsx"),
 
@@ -267,6 +303,39 @@ export default [
 			"features/tournament-match/routes/to.$id.matches.$mid.tsx",
 		),
 	]),
+
+	route(
+		"/to/:id/broadcast/:channel/stream",
+		"features/broadcast-cast/routes/to.$id.broadcast.$channel.stream.ts",
+	),
+	route(
+		"/to/:id/broadcast/:channel/program",
+		"features/broadcast-cast/routes/to.$id.broadcast.$channel.program.tsx",
+	),
+	route(
+		"/to/:id/broadcast/:channel/design/canvas",
+		"features/broadcast-cast/routes/to.$id.broadcast.$channel.design.canvas.tsx",
+	),
+	route(
+		"/to/:id/broadcast/:channel/signal",
+		"features/broadcast/routes/to.$id.broadcast.$channel.signal.ts",
+	),
+	route(
+		"/to/:id/broadcast/:channel/game",
+		"features/broadcast-cast/routes/to.$id.broadcast.$channel.game.ts",
+	),
+	route(
+		"/broadcast/program",
+		"features/broadcast-cast/routes/broadcast.program.tsx",
+	),
+	route(
+		"/broadcast/program/stream",
+		"features/broadcast-cast/routes/broadcast.program.stream.ts",
+	),
+	route(
+		"/broadcast/scanner",
+		"features/broadcast-cast/routes/broadcast.scanner.ts",
+	),
 
 	route("/org/new", "features/tournament-organization/routes/org.new.tsx"),
 	...prefix("/org/:slug", [
@@ -327,6 +396,7 @@ export default [
 	...prefix("/art", [
 		index("features/art/routes/art.tsx"),
 		route("new", "features/art/routes/art.new.tsx"),
+		route("tags", "features/art/routes/art.tags.ts"),
 	]),
 
 	...prefix("/q", [
@@ -394,6 +464,11 @@ export default [
 		"/api/chat/rooms/:id/mentions/seen",
 		"features/chat/routes/api.chat.rooms.$id.mentions.seen.ts",
 	),
+	route(
+		"/api/chat/custom-images",
+		"features/chat/routes/api.chat.custom-images.ts",
+	),
+	route("/link-embed/*", "features/chat/routes/link-embed.$.ts"),
 	route("/api/voice/rooms/:id", "features/voice/routes/api.voice.rooms.$id.ts"),
 	route("/api/voice/telemetry", "features/voice/routes/api.voice.telemetry.ts"),
 	route("/api/voice/webhook", "features/voice/routes/api.voice.webhook.ts"),
@@ -435,6 +510,7 @@ export default [
 
 	route("/end-season", "features/api-private/routes/end-season.ts"),
 	route("/patrons", "features/api-private/routes/patrons.ts"),
+	route("/progress-lobby", "features/api-private/routes/progress-lobby.ts"),
 	route("/refresh-caches", "features/api-private/routes/refresh-caches.ts"),
 	route("/run-routine", "features/api-private/routes/run-routine.ts"),
 	route(
@@ -546,6 +622,14 @@ export default [
 		route("logout", "features/auth/routes/auth.logout.ts"),
 		route("impersonate", "features/auth/routes/auth.impersonate.ts"),
 		route("impersonate/stop", "features/auth/routes/auth.impersonate.stop.ts"),
+	]),
+
+	...prefix("/discord", [
+		route("linked-role", "features/discord/routes/discord.linked-role.ts"),
+		route(
+			"oauth-callback",
+			"features/discord/routes/discord.oauth-callback.ts",
+		),
 	]),
 	...devOnlyRoutes,
 

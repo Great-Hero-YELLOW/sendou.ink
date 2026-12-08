@@ -1,7 +1,12 @@
-import type {
-	ScannerMatch,
-	ScannerMatchObjective,
-	ScannerMatchPlayerStatus,
+import * as R from "remeda";
+import * as ConsoleClock from "~/features/scanner/core/console-clock";
+import { isSameReplayCode } from "~/features/scanner/core/replay-code";
+import {
+	type ScannerMatch,
+	type ScannerMatchObjective,
+	type ScannerMatchPlayerStatus,
+	swapObjectiveSampleSides,
+	swapPlayerStatusSampleSides,
 } from "~/features/scanner/core/scanner-match";
 import {
 	isLinkableLobby,
@@ -16,6 +21,7 @@ import type {
 import { databaseTimestampToJavascriptTimestamp } from "~/utils/dates";
 import { assertUnreachable } from "~/utils/types";
 import * as Matches from "./Matches";
+import * as ReplayCodes from "./ReplayCodes";
 
 /** Of 8 player rows, how many must share name and position for a match to count as a re-detection (tolerates a couple of OCR misreads). */
 const MIN_LINKED_DUPLICATE_NAME_MATCHES = 6;
@@ -33,6 +39,15 @@ const MIN_RESOLVED_SCOREBOARDS = 2;
  * silently putting strangers on a match page.
  */
 export const PLAYED_AT_TOLERANCE_MS = 30 * 60 * 1000;
+
+/** Furthest a console clock is looked for from the real time: a console set to another timezone than the browser reading its screens. */
+export const MAX_CONSOLE_CLOCK_OFFSET_MS = 14 * 60 * 60 * 1000;
+
+/** How closely two pairings of a read and a game must agree on the console clock's offset: recording times are whole minutes and reports lag their game. */
+const CONSOLE_CLOCK_AGREEMENT_MS = 5 * 60 * 1000;
+
+/** Distinct games that must agree on a console clock's offset before it is trusted: a lone pairing could be a game played on that map another time. */
+const CONSOLE_CLOCK_MIN_SUPPORT = 2;
 
 /** The match context an ingest request was resolved to belong to. */
 export type IngestContext =
@@ -164,7 +179,7 @@ export function matchedGames({
 				const view = winnerFirstView(match);
 				return view ? { ...view, matchIndex } : null;
 			})
-			.filter((view): view is TimedView => view?.playedAt != null)
+			.filter((view): view is TimedView => R.isNonNullish(view?.playedAt))
 			.filter((view) => isLinkableLobby(view.lobby))
 			.sort((a, b) => a.playedAt - b.playedAt),
 	);
@@ -186,6 +201,79 @@ export function matchedGames({
 	}
 
 	return result;
+}
+
+/**
+ * Whether the match's play time is a battle log screen's recording time read well outside the
+ * match's own detection span (`startsAt`–`endsAt`): a replay browsed later, whose time comes from
+ * the console's clock as the browser's timezone reads it, so it can be off by the console's offset.
+ */
+export function isConsoleClockRead(match: ScannerMatch): boolean {
+	if (match.playedAt === null || match.startsAt === null) return false;
+
+	const shownFrom = match.startsAt * 1000;
+	const shownTo = (match.endsAt ?? match.startsAt) * 1000;
+	const distance = Math.max(
+		shownFrom - match.playedAt,
+		match.playedAt - shownTo,
+		0,
+	);
+
+	return distance > PLAYED_AT_TOLERANCE_MS;
+}
+
+/**
+ * How far the sender's console clock runs behind the real time (ms to add to its reads), told
+ * by their games: every console clock read (`isConsoleClockRead`) is paired with each game it
+ * could link to within `MAX_CONSOLE_CLOCK_OFFSET_MS`, and the offset taken is the one most
+ * distinct reads and distinct games, paired one to one, agree on (`CONSOLE_CLOCK_MIN_SUPPORT` at
+ * least). 0 without such agreement, or when the reads already land within `PLAYED_AT_TOLERANCE_MS`.
+ * The client corrects this itself when the same capture played games live; a capture that only
+ * browsed the battle log can't.
+ */
+export function consoleClockOffset({
+	matches,
+	games,
+	povUserId,
+}: {
+	matches: ScannerMatch[];
+	games: IngestableGame[];
+	povUserId: number;
+}): number {
+	const pairs: ConsoleClock.ClockPairing[] = [];
+	for (const [matchIndex, match] of matches.entries()) {
+		if (!isConsoleClockRead(match)) continue;
+		const view = winnerFirstView(match);
+		if (!view || view.playedAt === null || !isLinkableLobby(view.lobby)) {
+			continue;
+		}
+
+		for (const [gameIndex, game] of games.entries()) {
+			if (!canLink(view, game, povUserId)) continue;
+
+			const offset =
+				databaseTimestampToJavascriptTimestamp(game.playedAt) - view.playedAt;
+			if (Math.abs(offset) > MAX_CONSOLE_CLOCK_OFFSET_MS) continue;
+
+			pairs.push({ read: matchIndex, game: gameIndex, offset });
+		}
+	}
+
+	const offset = ConsoleClock.agreedOffset(pairs, {
+		agreementMs: CONSOLE_CLOCK_AGREEMENT_MS,
+		minSupport: CONSOLE_CLOCK_MIN_SUPPORT,
+	});
+	return Math.abs(offset) <= PLAYED_AT_TOLERANCE_MS ? 0 : offset;
+}
+
+/** The match with a console clock read's play time moved by `offset` (see `consoleClockOffset`); other matches as they are. */
+export function withConsoleClockOffset(
+	match: ScannerMatch,
+	offset: number,
+): ScannerMatch {
+	if (offset === 0 || !isConsoleClockRead(match)) return match;
+
+	return { ...match, playedAt: match.playedAt! + offset };
 }
 
 /**
@@ -245,23 +333,40 @@ export interface IngestedScoreboardData {
 	objective?: ScannerMatchObjective;
 	/** per-player special/death samples, teams winner-first, `t` on the same origin as `objective`. Absent when the icon strip was never read. */
 	playerStatus?: ScannerMatchPlayerStatus;
+	/** replay codes of the linked POVs that can still be watched, earliest link first. Absent when there are none. */
+	replays?: IngestedReplay[];
+}
+
+/** A POV player's uploaded replay of the game. */
+interface IngestedReplay {
+	code: string;
+	/** the POV player's in-game name as read; null when unread */
+	playerName: string | null;
 }
 
 /**
  * Derives a game's scoreboard from its linked ingests: earliest link is the base, later ones
  * enrich it field-wise (Matches.mergeMatches), projected winner-first, with every linked POV seat
  * attributing its row to the POV user. `winnerTeamId`/`loserTeamId` are the result's sides
- * (tournament team or SendouQ group ids) stamped onto the rows.
+ * (tournament team or SendouQ group ids) stamped onto the rows. Every linked POV's replay code
+ * still viewable at `now` is listed (see `ReplayCodes.isViewable`).
  */
 export function deriveScoreboardData({
 	linked,
 	winnerTeamId,
 	loserTeamId,
+	now,
 }: {
 	/** in link order, earliest first */
-	linked: Array<{ data: ScannerMatch; povUserId: number | null }>;
+	linked: Array<{
+		data: ScannerMatch;
+		povUserId: number | null;
+		/** database timestamp the match was ingested at */
+		createdAt: number;
+	}>;
 	winnerTeamId: number;
 	loserTeamId: number | null;
+	now: Date;
 }): IngestedScoreboardData | null {
 	const [first, ...rest] = linked;
 	if (!first) return null;
@@ -290,11 +395,14 @@ export function deriveScoreboardData({
 
 	attributePovUsers(players, linked);
 
+	const replays = viewableReplays({ players, linked, now });
+
 	return {
 		scores: view.scores,
 		players,
 		...(view.objective ? { objective: view.objective } : null),
 		...(view.playerStatus ? { playerStatus: view.playerStatus } : null),
+		...(replays.length > 0 ? { replays } : null),
 	};
 }
 
@@ -410,32 +518,13 @@ function winnerFirstObjective(
 ): ScannerMatchObjective | null {
 	if (!objective || objective.samples.length === 0) return null;
 
-	const winnerFirst = <T>(pair: [T, T]): [T, T] =>
-		winner === 0 ? [pair[0], pair[1]] : [pair[1], pair[0]];
-
 	return {
 		mode: objective.mode,
-		samples: objective.samples.map((sample) => ({
-			t: sample.t - firstT,
-			time: sample.time,
-			score: winnerFirst(sample.score),
-			penalty: winnerFirst(sample.penalty),
-			control:
-				winner === 0 || sample.control === null
-					? sample.control
-					: sample.control === 0
-						? 1
-						: 0,
-			// a track position is measured toward the end the first side pushes to
-			...(sample.position !== undefined
-				? {
-						position:
-							winner === 1 && sample.position !== null
-								? 0 - sample.position
-								: sample.position,
-					}
-				: null),
-		})),
+		samples: objective.samples.map((sample) => {
+			const winnerFirst =
+				winner === 1 ? swapObjectiveSampleSides(sample) : sample;
+			return { ...winnerFirst, t: sample.t - firstT };
+		}),
 	};
 }
 
@@ -447,16 +536,12 @@ function winnerFirstPlayerStatus(
 ): ScannerMatchPlayerStatus | null {
 	if (!playerStatus || playerStatus.samples.length === 0) return null;
 
-	const winnerFirst = <T>(pair: [T, T]): [T, T] =>
-		winner === 0 ? [pair[0], pair[1]] : [pair[1], pair[0]];
-
 	return {
-		samples: playerStatus.samples.map((sample) => ({
-			t: sample.t - firstT,
-			time: sample.time,
-			special: winnerFirst(sample.special),
-			dead: winnerFirst(sample.dead),
-		})),
+		samples: playerStatus.samples.map((sample) => {
+			const winnerFirst =
+				winner === 1 ? swapPlayerStatusSampleSides(sample) : sample;
+			return { ...winnerFirst, t: sample.t - firstT };
+		}),
 	};
 }
 
@@ -483,6 +568,41 @@ function attributePovUsers(
 
 		players[index] = { ...players[index]!, userId: povUserId };
 	}
+}
+
+function viewableReplays({
+	players,
+	linked,
+	now,
+}: {
+	players: IngestedScoreboardPlayer[];
+	linked: Array<{
+		data: ScannerMatch;
+		povUserId: number | null;
+		createdAt: number;
+	}>;
+	now: Date;
+}): IngestedReplay[] {
+	const result: IngestedReplay[] = [];
+
+	for (const { data, povUserId, createdAt } of linked) {
+		const code = data.replayCode?.trim();
+		if (!code) continue;
+		if (!ReplayCodes.isViewable({ uploadedAt: createdAt, now })) continue;
+		if (result.some((replay) => isSameReplayCode(replay.code, code))) continue;
+
+		const attributedName =
+			povUserId !== null
+				? players.find((player) => player.userId === povUserId)?.name
+				: undefined;
+		const ownPovName = data.pov
+			? data.teams[data.pov.team].players[data.pov.index]?.name?.trim()
+			: undefined;
+
+		result.push({ code, playerName: attributedName || ownPovName || null });
+	}
+
+	return result;
 }
 
 function attributionIndex(

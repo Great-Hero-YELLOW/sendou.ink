@@ -237,6 +237,30 @@ export function findOneById(id: number) {
 		.executeTakeFirst();
 }
 
+/** The organization's next event that hasn't started yet (a tournament or a calendar event), for its link embed. Hidden ones (test, draft) are left out. */
+export function findNextEventByOrganizationId(organizationId: number) {
+	return db
+		.selectFrom("CalendarEvent")
+		.innerJoin(
+			"CalendarEventDate",
+			"CalendarEventDate.eventId",
+			"CalendarEvent.id",
+		)
+		.select(({ eb }) => [
+			"CalendarEvent.id as eventId",
+			"CalendarEvent.name",
+			"CalendarEvent.tournamentId",
+			"CalendarEventDate.startsAt",
+			tournamentLogoWithDefault(eb).as("logoUrl"),
+		])
+		.where("CalendarEvent.organizationId", "=", organizationId)
+		.where("CalendarEvent.hidden", "=", 0)
+		.where("CalendarEventDate.startsAt", ">=", databaseTimestampNow())
+		.orderBy("CalendarEventDate.startsAt", "asc")
+		.limit(1)
+		.executeTakeFirst();
+}
+
 interface FindEventsByMonthArgs {
 	month: number;
 	year: number;
@@ -522,6 +546,7 @@ export async function findAllSeriesByOrganizationIds(
 /**
  * Events of the series the user won, oldest first, hosted tournaments and hand-reported results
  * alike. Only finalized tournaments have results, so ongoing events are never included.
+ * `startTime` is a database timestamp.
  */
 export async function findAllSeriesWinsByUserId({
 	organizationId,
@@ -595,9 +620,9 @@ export async function findAllSeriesWinsByUserId({
 	return R.sortBy(
 		[...tournamentWins, ...reportedWins].map((win) => ({
 			name: win.name,
-			startTime: databaseTimestampToDate(win.startsAt),
+			startTime: win.startsAt,
 		})),
-		(win) => win.startTime.getTime(),
+		(win) => win.startTime,
 	);
 }
 

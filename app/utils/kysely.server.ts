@@ -19,7 +19,7 @@ import {
 	selectionOutputName,
 } from "~/db/json-selections";
 import { db } from "~/db/sql";
-import type { DB, Tables } from "~/db/tables";
+import type { DB, DBBoolean, Tables } from "~/db/tables";
 import type { CustomTheme } from "~/db/tables-json";
 import * as Seasons from "~/features/mmr/core/Seasons";
 import { SUPPORTER_MIN_PATRON_TIER } from "~/modules/permissions/utils";
@@ -154,7 +154,8 @@ export type UserWithPlusTier = Tables["User"] & {
 	plusTier: Tables["PlusTier"]["tier"] | null;
 };
 
-const userIsSupporter = sql<SqlBool>`COALESCE("User"."patronTier", 0) >= ${sql.lit(SUPPORTER_MIN_PATRON_TIER)}`;
+/** Whether the joined `User` is a supporter now. */
+export const userIsSupporter = sql<SqlBool>`COALESCE("User"."patronTier", 0) >= ${sql.lit(SUPPORTER_MIN_PATRON_TIER)}`;
 
 /** The user's custom theme, null unless they are a supporter (lapsed supporters lose theirs). */
 export const supporterCustomTheme = asJson(
@@ -262,6 +263,19 @@ export function calendarEventStartTime(
 		.select((eb2) => eb2.fn.min<number>("startsAt").as("startsAt"))
 		.whereRef("CalendarEventDate.eventId", "=", "CalendarEvent.id");
 }
+
+/**
+ * Matches the `TournamentDivisionTier` row of the division a team started in (its starting bracket, the first one when
+ * `null`). The column is the team's `startingBracketIdx`, e.g. `"TournamentTeam.startingBracketIdx"`.
+ */
+export function isStartingDivisionTier(startingBracketIdxColumn: string) {
+	return sql<SqlBool>`"TournamentDivisionTier"."bracketIdx" = coalesce(${sql.ref(startingBracketIdxColumn)}, 0)`;
+}
+
+/** Tier of a result: its division's (see {@link isStartingDivisionTier}), else the tournament's. */
+export const RESULT_TIER = sql<
+	Tables["Tournament"]["tier"]
+>`coalesce("TournamentDivisionTier"."tier", "Tournament"."tier")`;
 
 /** SQL counterpart of `Series.matchesEventName`: the event's name contains one of the substrings, ignoring case. */
 export function calendarEventNameMatchesSeries(substringMatches: string[]) {
@@ -595,6 +609,13 @@ export function tournamentUsername(alias = "User") {
 	return sql<string>`coalesce(${sql.ref(`${alias}.tournamentName`)}, ${sql.ref(
 		`${alias}.username`,
 	)})`;
+}
+
+/** Whether the user avoids Splattercolor Screen: by the setting (`noScreenNew`) or, until it is dropped, the old one it replaces (`noScreen`). */
+export function avoidsScreen(alias = "User") {
+	return sql<DBBoolean>`(${sql.ref(`${alias}.noScreen`)} = 1 or ${sql.ref(
+		`${alias}.noScreenNew`,
+	)} = 1)`;
 }
 
 /** Whether the `LiveStream` row is on one of the user's connected Twitch/YouTube accounts. */

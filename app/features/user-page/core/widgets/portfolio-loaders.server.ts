@@ -22,11 +22,27 @@ import { modesShort } from "~/modules/in-game-lists/modes";
 import { weaponCategories } from "~/modules/in-game-lists/weapon-ids";
 import { toDBBoolean } from "~/utils/sql";
 import type { ExtractWidgetSettings } from "./types";
-import { cachedUserSQLeaderboardTopData } from "./utils.server";
+import {
+	cachedUserSQLeaderboardTopData,
+	cachedUserWeaponXPLeaderboardPositions,
+	cachedUserXPLeaderboardRanks,
+} from "./utils.server";
 
 export const WIDGET_LOADERS = {
-	"trophies-owned": async (userId: number) => {
-		return TrophyRepository.findByOwnerUserId(userId);
+	"trophies-owned": async (
+		userId: number,
+		settings: ExtractWidgetSettings<"trophies-owned">,
+	) => {
+		return TrophyRepository.findByOwnerUserId(userId, settings);
+	},
+	"trophies-authored": async (
+		userId: number,
+		settings: ExtractWidgetSettings<"trophies-authored">,
+	) => {
+		return TrophyRepository.findByCreatorUserId(
+			userId,
+			settings.favoriteTrophyIds,
+		);
 	},
 	"badges-owned": async (
 		userId: number,
@@ -38,10 +54,10 @@ export const WIDGET_LOADERS = {
 		return BadgeRepository.findByAuthorUserId(userId);
 	},
 	"badges-managed": async (userId: number) => {
-		return BadgeRepository.findManagedByUserId(userId);
+		return BadgeRepository.findByManagersList([userId]);
 	},
 	teams: async (userId: number) => {
-		return TeamRepository.findAllMemberOfByUserId(userId);
+		return TeamRepository.findAllByMemberUserId(userId);
 	},
 	organizations: async (userId: number) => {
 		return TournamentOrganizationRepository.findByUserId(userId);
@@ -116,18 +132,16 @@ export const WIDGET_LOADERS = {
 		}
 
 		const peakPlacement = placements[0];
-		const leaderboardEntry =
+		const topRating =
 			// optimize, only check leaderboard if peak placement is high enough
 			peakPlacement.power >= 3318.9
-				? (await LeaderboardRepository.findAllXPLeaderboard()).find(
-						(entry) => entry.id === userId,
-					)
+				? (await cachedUserXPLeaderboardRanks()).get(userId)
 				: null;
 
 		return {
 			peakXp: peakPlacement.power,
 			division: peakPlacement.region === "WEST" ? "Tentatek" : "Takoroka",
-			topRating: leaderboardEntry?.placementRank ?? null,
+			topRating: topRating ?? null,
 		};
 	},
 	"peak-xp-weapon": async (
@@ -148,18 +162,14 @@ export const WIDGET_LOADERS = {
 
 		const peakPlacement = placements[0];
 
-		const leaderboard = await LeaderboardRepository.findWeaponXPLeaderboard(
+		const leaderboardPositions = await cachedUserWeaponXPLeaderboardPositions(
 			settings.weaponSplId,
-		);
-		const leaderboardPosition = leaderboard.findIndex(
-			(entry) => entry.id === userId,
 		);
 
 		return {
 			peakXp: peakPlacement.power,
 			weaponSplId: settings.weaponSplId,
-			leaderboardPosition:
-				leaderboardPosition === -1 ? null : leaderboardPosition + 1,
+			leaderboardPosition: leaderboardPositions.get(userId) ?? null,
 		};
 	},
 	"highlighted-results": async (userId: number) => {

@@ -8,11 +8,15 @@ import * as AssociationRepository from "~/features/associations/AssociationRepos
 import * as LogInLinkRepository from "~/features/auth/LogInLinkRepository.server";
 import * as AvailabilityRepository from "~/features/availability/AvailabilityRepository.server";
 import * as BadgeRepository from "~/features/badges/BadgeRepository.server";
+import * as BroadcastRepository from "~/features/broadcast/BroadcastRepository.server";
+import * as BroadcastCastRepository from "~/features/broadcast-cast/BroadcastCastRepository.server";
 import * as BuildRepository from "~/features/builds/BuildRepository.server";
 import { RECENT_PATCHES } from "~/features/builds/builds-constants";
+import * as CalendarFeedRepository from "~/features/calendar/CalendarFeedRepository.server";
 import * as CalendarRepository from "~/features/calendar/CalendarRepository.server";
 import * as ChatRepository from "~/features/chat/ChatRepository.server";
 import * as ChatRoomResolver from "~/features/chat/ChatRoomResolver.server";
+import * as DiscordTokenRepository from "~/features/discord/DiscordTokenRepository.server";
 import * as FeedCommentRepository from "~/features/feed/FeedCommentRepository.server";
 import * as FeedEventRepository from "~/features/feed/FeedEventRepository.server";
 import * as FeedReactionRepository from "~/features/feed/FeedReactionRepository.server";
@@ -32,17 +36,18 @@ import * as LFGRepository from "~/features/lfg/LFGRepository.server";
 import * as LiveStreamRepository from "~/features/live-streams/LiveStreamRepository.server";
 import * as LobbyMatchRepository from "~/features/lobbies/LobbyMatchRepository.server";
 import * as LobbyRepository from "~/features/lobbies/LobbyRepository.server";
+import * as MapNoteRepository from "~/features/map-notes/MapNoteRepository.server";
 import * as MatchProfileRepository from "~/features/match-profile/MatchProfileRepository.server";
 import * as Seasons from "~/features/mmr/core/Seasons";
 import * as SkillRepository from "~/features/mmr/SkillRepository.server";
 import * as NotificationRepository from "~/features/notifications/NotificationRepository.server";
 import * as PlusSuggestionRepository from "~/features/plus-suggestions/PlusSuggestionRepository.server";
 import * as PlusVotingRepository from "~/features/plus-voting/PlusVotingRepository.server";
+import * as ReplayCodes from "~/features/scanner-ingest/core/ReplayCodes";
 import * as ScannerIngestRepository from "~/features/scanner-ingest/ScannerIngestRepository.server";
 import * as ScrimMapListRepository from "~/features/scrims/ScrimMapListRepository.server";
 import * as ScrimMapRepository from "~/features/scrims/ScrimMapRepository.server";
 import * as ScrimPostRepository from "~/features/scrims/ScrimPostRepository.server";
-import * as PrivateUserNoteRepository from "~/features/sendouq/PrivateUserNoteRepository.server";
 import * as SQGroupRepository from "~/features/sendouq/SQGroupRepository.server";
 import * as GroupMatchContinueVoteRepository from "~/features/sendouq-match/GroupMatchContinueVoteRepository.server";
 import * as PlayerStatRepository from "~/features/sendouq-match/PlayerStatRepository.server";
@@ -61,7 +66,11 @@ import * as TournamentMatchVodRepository from "~/features/tournament-bracket/Tou
 import * as TournamentLFGRepository from "~/features/tournament-lfg/TournamentLFGRepository.server";
 import * as TournamentMatchRepository from "~/features/tournament-match/TournamentMatchRepository.server";
 import * as TournamentOrganizationRepository from "~/features/tournament-organization/TournamentOrganizationRepository.server";
-import { LUTI_ORGANIZATION_ID } from "~/features/tournament-organization/tournament-organization-constants";
+import {
+	LUTI_NAME_PREFIX,
+	LUTI_ORGANIZATION_ID,
+} from "~/features/tournament-organization/tournament-organization-constants";
+import * as TournamentStationRepository from "~/features/tournament-stations/TournamentStationRepository.server";
 import * as TrophyRepository from "~/features/trophies/TrophyRepository.server";
 import * as UserCardRepository from "~/features/user-card/UserCardRepository.server";
 import * as UserRepository from "~/features/user-page/UserRepository.server";
@@ -71,7 +80,6 @@ import {
 	weaponCategories,
 	weaponIdToCategory,
 } from "~/modules/in-game-lists/weapon-ids";
-import { LUTI_NAME_PREFIX } from "~/routines/computeLutiDivs";
 import {
 	databaseTimestampToDate,
 	dateToDatabaseTimestamp,
@@ -169,23 +177,35 @@ export function buildCases(fx: Fixtures): {
 	);
 
 	add("AssociationRepository.findById", fx.heavyAssociation, (association) =>
-		AssociationRepository.findById(association.id, { withMembers: true }),
+		AssociationRepository.findById(association.id),
 	);
 	add(
-		"AssociationRepository.findByMemberUserId",
+		"AssociationRepository.findAllWithMembersByUserId",
 		fx.heavyAssociation,
 		(association) =>
-			AssociationRepository.findByMemberUserId(association.memberUserId, {
-				withMembers: true,
-			}),
+			AssociationRepository.findAllWithMembersByUserId(
+				association.memberUserId,
+			),
+	);
+	add(
+		"AssociationRepository.findAllByMemberUserId",
+		fx.heavyAssociation,
+		(association) =>
+			AssociationRepository.findAllByMemberUserId(association.memberUserId),
+	);
+	add(
+		"AssociationRepository.findVisibilityOptionsByUserId",
+		fx.heavyAssociation,
+		(association) =>
+			AssociationRepository.findVisibilityOptionsByUserId(
+				association.memberUserId,
+			),
 	);
 	add(
 		"AssociationRepository.findByInviteCode",
 		fx.heavyAssociation,
 		(association) =>
-			AssociationRepository.findByInviteCode(association.inviteCode, {
-				withMembers: true,
-			}),
+			AssociationRepository.findByInviteCode(association.inviteCode),
 	);
 	add(
 		"AssociationRepository.findInviteCodeById",
@@ -278,14 +298,88 @@ export function buildCases(fx: Fixtures): {
 	add("BadgeRepository.findByManagersList", fx.manyUserIds, (userIds) =>
 		BadgeRepository.findByManagersList(userIds),
 	);
-	add("BadgeRepository.findManagedByUserId", fx.badgeManagerUserId, (userId) =>
-		BadgeRepository.findManagedByUserId(userId),
+	add(
+		"BadgeRepository.findByManagersList (one user)",
+		fx.badgeManagerUserId,
+		(userId) => BadgeRepository.findByManagersList([userId]),
 	);
 	add("BadgeRepository.findByOwnerUserId", fx.badgeOwnerUserId, (userId) =>
 		BadgeRepository.findByOwnerUserId(userId, []),
 	);
 	add("BadgeRepository.findByAuthorUserId", fx.badgeAuthorId, (userId) =>
 		BadgeRepository.findByAuthorUserId(userId),
+	);
+
+	add("BroadcastRepository.findByChannel", fx.broadcast, (broadcast) =>
+		BroadcastRepository.findByChannel(broadcast),
+	);
+	add("BroadcastRepository.findAllByChatRoomIds", fx.broadcast, (broadcast) =>
+		BroadcastRepository.findAllByChatRoomIds(broadcast.chatRoomIds),
+	);
+	add("BroadcastRepository.findProgramByKey", fx.broadcastProgram, (program) =>
+		BroadcastRepository.findProgramByKey(program.programKey),
+	);
+	add("BroadcastRepository.findProgram", fx.broadcastProgram, (program) =>
+		BroadcastRepository.findProgram(program.userId),
+	);
+	add(
+		"BroadcastRepository.findProgramChannelByTournament",
+		fx.broadcastProgram?.tournamentId
+			? {
+					userId: fx.broadcastProgram.userId,
+					tournamentId: fx.broadcastProgram.tournamentId,
+				}
+			: null,
+		(args) => BroadcastRepository.findProgramChannelByTournament(args),
+	);
+	add(
+		"BroadcastCastRepository.findAllCastersByUserIds",
+		fx.manyUserIds,
+		(userIds) => BroadcastCastRepository.findAllCastersByUserIds(userIds),
+	);
+	add(
+		"BroadcastRepository.findAllPlayersByTournamentTeamIds",
+		fx.manyTournamentTeamIds,
+		(tournamentTeamIds) =>
+			BroadcastRepository.findAllPlayersByTournamentTeamIds(tournamentTeamIds),
+	);
+	add(
+		"BroadcastCastRepository.findAllGameResultsByMatchIds",
+		fx.manyTournamentMatchIds,
+		(matchIds) =>
+			BroadcastCastRepository.findAllGameResultsByMatchIds(matchIds),
+	);
+	add(
+		"BroadcastCastRepository.findAllLastGameReportedAtByMatchIds",
+		fx.manyTournamentMatchIds,
+		(matchIds) =>
+			BroadcastCastRepository.findAllLastGameReportedAtByMatchIds(matchIds),
+	);
+	add(
+		"BroadcastCastRepository.findMapPoolByTournamentTeamId",
+		fx.heavyTournamentTeamId,
+		(tournamentTeamId) =>
+			BroadcastCastRepository.findMapPoolByTournamentTeamId(tournamentTeamId),
+	);
+	add(
+		"BroadcastCastRepository.findAllSeriesResultsByUserIds",
+		both(fx.manyUserIds, fx.heavySeries),
+		([userIds, series]) =>
+			BroadcastCastRepository.findAllSeriesResultsByUserIds({
+				userIds,
+				organizationId: series.organizationId,
+				substringMatches: series.substringMatches,
+				excludeTournamentId: 0,
+			}),
+	);
+	add(
+		"BroadcastCastRepository.findAllHighlightedResultsByUserIds",
+		fx.manyUserIds,
+		(userIds) =>
+			BroadcastCastRepository.findAllHighlightedResultsByUserIds({
+				userIds,
+				excludeTournamentId: 0,
+			}),
 	);
 
 	add("BuildRepository.findAllByUserId", fx.heavyBuildUserId, (userId) =>
@@ -435,10 +529,22 @@ export function buildCases(fx: Fixtures): {
 		BuildRepository.countAllPublicByWeaponId(),
 	);
 
+	addStatic("CalendarFeedRepository.findOwnToken", () =>
+		CalendarFeedRepository.findOwnToken(),
+	);
+	add(
+		"CalendarFeedRepository.findUserIdByToken",
+		fx.calendarFeedToken,
+		(token) => CalendarFeedRepository.findUserIdByToken(token),
+	);
+
 	add(
 		"CalendarRepository.findAllBetweenTwoTimestamps",
 		fx.calendarWindow,
 		(window) => CalendarRepository.findAllBetweenTwoTimestamps(window),
+	);
+	addStatic("CalendarRepository.findAllUpcomingWithVenue", () =>
+		CalendarRepository.findAllUpcomingWithVenue(),
 	);
 	add("CalendarRepository.findById", fx.heavyCalendarEventId, (eventId) =>
 		CalendarRepository.findById(eventId, {
@@ -512,6 +618,13 @@ export function buildCases(fx: Fixtures): {
 	);
 	add("ChatRoomResolver.findAllByUserId", fx.heavyChatUsers, (chatUsers) =>
 		ChatRoomResolver.findAllByUserId(chatUsers.busiest.id),
+	);
+
+	add("DiscordTokenRepository.findByUserId", fx.discordTokenUserId, (userId) =>
+		DiscordTokenRepository.findByUserId(userId),
+	);
+	addStatic("DiscordTokenRepository.findAllUserIds", () =>
+		DiscordTokenRepository.findAllUserIds(),
 	);
 
 	// FeedRepository
@@ -1189,6 +1302,13 @@ export function buildCases(fx: Fixtures): {
 			startsBefore: Number.MAX_SAFE_INTEGER,
 		}),
 	);
+	add("LobbyRepository.findAllJoinableStartingBefore", fx.heavyUser, (user) =>
+		LobbyRepository.findAllJoinableStartingBefore({
+			userId: user.id,
+			startsBefore: Number.MAX_SAFE_INTEGER,
+			limit: 3,
+		}),
+	);
 	addStatic("LobbyRepository.findAllActiveParticipants", () =>
 		LobbyRepository.findAllActiveParticipants(),
 	);
@@ -1223,8 +1343,22 @@ export function buildCases(fx: Fixtures): {
 		LiveStreamRepository.findXRankStreams(Seasons.currentOrPrevious()!.nth),
 	);
 
+	add(
+		"MapNoteRepository.findAllVisibleByStageId",
+		fx.heavyMapNoteStageId,
+		(id) => MapNoteRepository.findAllVisibleByStageId(id),
+	);
+	add(
+		"MapNoteRepository.existsVisibleByStageId",
+		fx.heavyMapNoteStageId,
+		(id) => MapNoteRepository.existsVisibleByStageId(id),
+	);
+
 	add("MatchProfileRepository.findSettingsByUserId", fx.heavyUser, (user) =>
 		MatchProfileRepository.findSettingsByUserId(user.id),
+	);
+	add("MatchProfileRepository.hasNoScreenByUserId", fx.heavyUser, (user) =>
+		MatchProfileRepository.hasNoScreenByUserId(user.id),
 	);
 	add(
 		"MatchProfileRepository.findMapModePreferencesByUserId",
@@ -1263,6 +1397,12 @@ export function buildCases(fx: Fixtures): {
 		fx.skillBatch,
 		(skillBatch) =>
 			SkillRepository.findOrderedUserOrdinalsBySeason(skillBatch.season),
+	);
+	add(
+		"SkillRepository.findLatestUserSkillsBySeason",
+		fx.skillBatch,
+		(skillBatch) =>
+			SkillRepository.findLatestUserSkillsBySeason(skillBatch.season),
 	);
 	add("SkillRepository.existsBySeason", fx.skillBatch, (skillBatch) =>
 		SkillRepository.existsBySeason(skillBatch.season),
@@ -1368,6 +1508,15 @@ export function buildCases(fx: Fixtures): {
 			ScannerIngestRepository.castedGamesInTournament(tournamentId),
 	);
 	add(
+		"ScannerIngestRepository.findReplayCodesByTournamentId",
+		fx.scannerIngest,
+		(ingest) =>
+			ScannerIngestRepository.findReplayCodesByTournamentId({
+				tournamentId: ingest.tournamentId,
+				uploadedAfter: ReplayCodes.viewableUploadedAfter(new Date()),
+			}),
+	);
+	add(
 		"ScannerIngestRepository.gamesInGroupMatch",
 		fx.heavyGroupMatchId,
 		(groupMatchId) => ScannerIngestRepository.gamesInGroupMatch(groupMatchId),
@@ -1449,6 +1598,16 @@ export function buildCases(fx: Fixtures): {
 				since: lobby.sinceTimestamp,
 			}),
 	);
+	add(
+		"ScannerIngestRepository.findMatchesCreatedBetween",
+		fx.scannerIngest,
+		(ingest) =>
+			ScannerIngestRepository.findMatchesCreatedBetween({
+				povUserId: ingest.povUserId,
+				createdFrom: Math.floor(ingest.atMs / 1000) - 3 * 60 * 60,
+				createdTo: Math.floor(ingest.atMs / 1000) + 3 * 60 * 60,
+			}),
+	);
 	add("ScannerIngestRepository.lobbySetIdAt", fx.heavyLobby, (lobby) =>
 		ScannerIngestRepository.lobbySetIdAt({
 			userId: lobby.userId,
@@ -1489,6 +1648,13 @@ export function buildCases(fx: Fixtures): {
 		"ScrimPostRepository.findAllRelevant.byAssociation",
 		fx.heavyAssociation,
 		(association) => ScrimPostRepository.findAllRelevant(association.id),
+	);
+	add("ScrimPostRepository.findAllOpenStartingBefore", fx.heavyUser, (user) =>
+		ScrimPostRepository.findAllOpenStartingBefore({
+			userId: user.id,
+			startsBefore: Number.MAX_SAFE_INTEGER,
+			limit: 3,
+		}),
 	);
 	add(
 		"ScrimPostRepository.findAcceptedScrimsBetweenTwoTimestamps",
@@ -1652,16 +1818,6 @@ export function buildCases(fx: Fixtures): {
 		QStreamsRepository.findAllActiveMatchPlayers(),
 	);
 
-	// relies on the benchmark's actor context
-	addStatic("PrivateUserNoteRepository.findAllOwn.all", () =>
-		PrivateUserNoteRepository.findAllOwn(),
-	);
-	add(
-		"PrivateUserNoteRepository.findAllOwn.byTargets",
-		fx.manyUserIds,
-		(userIds) => PrivateUserNoteRepository.findAllOwn(userIds),
-	);
-
 	add(
 		"SQGroupRepository.findAllByChatRoomIds",
 		fx.openChatRoomIdsByType?.SQ_GROUP ?? null,
@@ -1724,8 +1880,14 @@ export function buildCases(fx: Fixtures): {
 	add("TeamRepository.findById", fx.heavyTeam, (team) =>
 		TeamRepository.findById(team.id),
 	);
-	add("TeamRepository.findAllMemberOfByUserId", fx.heavyTeam, (team) =>
-		TeamRepository.findAllMemberOfByUserId(team.memberUserId),
+	add("TeamRepository.findMainTeamByUserId", fx.heavyTeam, (team) =>
+		TeamRepository.findMainTeamByUserId(team.memberUserId),
+	);
+	add("TeamRepository.findAllByMemberUserId", fx.heavyTeam, (team) =>
+		TeamRepository.findAllByMemberUserId(team.memberUserId),
+	);
+	add("TeamRepository.countByMemberUserId", fx.heavyTeam, (team) =>
+		TeamRepository.countByMemberUserId(team.memberUserId),
 	);
 	add("TeamRepository.findByCustomUrl", fx.heavyTeam, (team) =>
 		TeamRepository.findByCustomUrl(team.customUrl, {
@@ -1738,8 +1900,13 @@ export function buildCases(fx: Fixtures): {
 	add("TeamRepository.findResultsById", fx.heavyTeam, (team) =>
 		TeamRepository.findResultsById(team.id),
 	);
-	add("TeamRepository.findAllByMemberUserId", fx.heavyTeam, (team) =>
-		TeamRepository.findAllByMemberUserId(team.memberUserId),
+	add(
+		"TeamRepository.findAllByMemberUserId (withMembers)",
+		fx.heavyTeam,
+		(team) =>
+			TeamRepository.findAllByMemberUserId(team.memberUserId, {
+				withMembers: true,
+			}),
 	);
 
 	add("XRankPlacementRepository.isPlayerLinkedByUserId", fx.xrank, (xrank) =>
@@ -1750,12 +1917,6 @@ export function buildCases(fx: Fixtures): {
 		fx.xrank,
 		(xrank) =>
 			XRankPlacementRepository.findTenStarWeaponSplIdsByUserId(xrank.userId),
-	);
-	add(
-		"XRankPlacementRepository.findPeakVerifiedXpByUserId",
-		fx.xrank,
-		(xrank) =>
-			XRankPlacementRepository.findPeakVerifiedXpByUserId(xrank.userId),
 	);
 	add("XRankPlacementRepository.findPlacementsOfMonth", fx.xrank, (xrank) =>
 		XRankPlacementRepository.findPlacementsOfMonth({
@@ -1793,6 +1954,9 @@ export function buildCases(fx: Fixtures): {
 	addStatic("TournamentMatchVodRepository.findTournamentsNeedingVodSync", () =>
 		TournamentMatchVodRepository.findTournamentsNeedingVodSync(),
 	);
+	addStatic("TournamentMatchVodRepository.findTwitchVideoIdsDueCheck", () =>
+		TournamentMatchVodRepository.findTwitchVideoIdsDueCheck(500),
+	);
 	add(
 		"TournamentMatchVodRepository.findStreamersByTournamentId",
 		fx.heavyTournamentId,
@@ -1827,10 +1991,15 @@ export function buildCases(fx: Fixtures): {
 		TournamentLFGRepository.findAllLikesByTeamId(lfg.teamId),
 	);
 	add(
-		"TournamentLFGRepository.findAllSubsByTournamentId",
-		fx.lfgTournament,
-		(lfg) =>
-			TournamentLFGRepository.findAllSubsByTournamentId(lfg.tournamentId),
+		"TournamentLFGRepository.findAllOpenLfgStartingBetween",
+		fx.heavyUser,
+		(user) =>
+			TournamentLFGRepository.findAllOpenLfgStartingBetween({
+				userId: user.id,
+				startsAfter: 0,
+				startsBefore: Number.MAX_SAFE_INTEGER,
+				limit: 3,
+			}),
 	);
 
 	add(
@@ -2111,11 +2280,6 @@ export function buildCases(fx: Fixtures): {
 		}),
 	);
 	add(
-		"TournamentRepository.findTOSetMapPoolById",
-		fx.heavyTournamentId,
-		(tournamentId) => TournamentRepository.findTOSetMapPoolById(tournamentId),
-	);
-	add(
 		"TournamentRepository.findPreparedMapsById",
 		fx.heavyTournamentId,
 		(tournamentId) => TournamentRepository.findPreparedMapsById(tournamentId),
@@ -2211,6 +2375,12 @@ export function buildCases(fx: Fixtures): {
 		(tournamentTeamId) =>
 			TournamentTeamRepository.findAllChatRoomIdsByIds([tournamentTeamId]),
 	);
+	add(
+		"TournamentTeamRepository.findPlaceholderNamesByTournamentId",
+		fx.heavyTournamentId,
+		(tournamentId) =>
+			TournamentTeamRepository.findPlaceholderNamesByTournamentId(tournamentId),
+	);
 	add("TournamentTeamRepository.isPickupAvatarImgId", fx.imageId, (imageId) =>
 		TournamentTeamRepository.isPickupAvatarImgId(imageId),
 	);
@@ -2248,12 +2418,41 @@ export function buildCases(fx: Fixtures): {
 			}),
 	);
 
+	add(
+		"TournamentStationRepository.findAllByTournamentId",
+		fx.heavyTournamentId,
+		(tournamentId) =>
+			TournamentStationRepository.findAllByTournamentId(tournamentId),
+	);
+	add(
+		"TournamentStationRepository.findMatchPlacementsByTournamentId",
+		fx.heavyTournamentId,
+		(tournamentId) =>
+			TournamentStationRepository.findMatchPlacementsByTournamentId(
+				tournamentId,
+			),
+	);
+	add(
+		"TournamentStationRepository.findNotifiedStationsByTournamentId",
+		fx.heavyTournamentId,
+		(tournamentId) =>
+			TournamentStationRepository.findNotifiedStationsByTournamentId(
+				tournamentId,
+			),
+	);
+
 	addStatic("TrophyRepository.all", () => TrophyRepository.all());
 	add("TrophyRepository.findById", fx.trophy, (trophy) =>
 		TrophyRepository.findById(trophy.heavyTrophyId),
 	);
 	add("TrophyRepository.findByOwnerUserId", fx.trophy, (trophy) =>
-		TrophyRepository.findByOwnerUserId(trophy.ownerUserId),
+		TrophyRepository.findByOwnerUserId(trophy.ownerUserId, {
+			favoriteTrophyIds: [],
+			hiddenTrophyIds: [],
+		}),
+	);
+	add("TrophyRepository.findByCreatorUserId", fx.trophyCreatorId, (userId) =>
+		TrophyRepository.findByCreatorUserId(userId),
 	);
 	add("TrophyRepository.findTournamentsByTrophyId", fx.trophy, (trophy) =>
 		TrophyRepository.findTournamentsByTrophyId(trophy.heavyTrophyId),
@@ -2285,6 +2484,12 @@ export function buildCases(fx: Fixtures): {
 	add("UserRepository.findPageUserByIdentifier", fx.heavyUser, (user) =>
 		UserRepository.findPageUserByIdentifier(user.identifier),
 	);
+	add("UserRepository.findPlaceholderById", fx.heavyUser, (user) =>
+		UserRepository.findPlaceholderById(user.id),
+	);
+	add("UserRepository.filterOutPlaceholders", fx.manyUserIds, (userIds) =>
+		UserRepository.filterOutPlaceholders(userIds),
+	);
 	add("UserRepository.findCountriesByUserIds", fx.skillBatch, (skillBatch) =>
 		UserRepository.findCountriesByUserIds(skillBatch.userIds),
 	);
@@ -2297,8 +2502,8 @@ export function buildCases(fx: Fixtures): {
 	add("UserRepository.findLayoutDataById", fx.heavyUser, (user) =>
 		UserRepository.findLayoutDataById(user.id, user.id),
 	);
-	add("UserRepository.findProfileByUserId", fx.heavyUser, (user) =>
-		UserRepository.findProfileByUserId(user.id),
+	add("UserRepository.findEditableProfileById", fx.heavyUser, (user) =>
+		UserRepository.findEditableProfileById(user.id),
 	);
 	add("UserRepository.findStoredWidgetsByUserId", fx.heavyUser, (user) =>
 		UserRepository.findStoredWidgetsByUserId(user.id),

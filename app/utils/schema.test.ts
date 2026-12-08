@@ -2,11 +2,25 @@ import * as v from "valibot";
 import { describe, expect, test } from "vitest";
 import {
 	actuallyNonEmptyStringOrNull,
+	actualNumber,
 	hasZalgo,
 	hexCodeWithoutAlpha,
 	normalizeFriendCode,
 	timeString,
 } from "./schema";
+
+describe("actualNumber", () => {
+	test.each([
+		{ why: "numeric string", input: "40", expected: 40 },
+		{ why: "number", input: 0, expected: 0 },
+		{ why: "empty string", input: "", expected: undefined },
+		{ why: "null, not 0", input: null, expected: undefined },
+		{ why: "undefined", input: undefined, expected: undefined },
+		{ why: "non-numeric string", input: "abc", expected: undefined },
+	])("$why", ({ input, expected }) => {
+		expect(actualNumber(input)).toBe(expected);
+	});
+});
 
 describe("normalizeFriendCode", () => {
 	test("returns well formatted friend code as is", () => {
@@ -115,6 +129,38 @@ describe("actuallyNonEmptyStringOrNull", () => {
 	});
 
 	test.each([
+		{ why: "arabic letter mark", value: "\u061C" },
+		{ why: "right-to-left override", value: "\u202E" },
+		{ why: "bidi isolates", value: "\u2066\u2067\u2068\u2069" },
+		{ why: "halfwidth hangul filler", value: "\uFFA0" },
+		{ why: "khmer inherent vowels", value: "\u17B4\u17B5" },
+		{ why: "mongolian vowel separator", value: "\u180E" },
+		{ why: "unassigned ignorables between spaces", value: "\uFFF4 \uFFF4" },
+		{ why: "control characters", value: "\u0001\u001F\u0085" },
+		{ why: "interlinear annotation marks", value: "\uFFF9\uFFFA\uFFFB" },
+	])(
+		"returns null for a string with only invisible characters ($why)",
+		({ value }) => {
+			expect(actuallyNonEmptyStringOrNull(value)).toBeNull();
+		},
+	);
+
+	test("keeps tabs and line breaks", () => {
+		expect(actuallyNonEmptyStringOrNull("line 1\r\n\tline 2")).toBe(
+			"line 1\r\n\tline 2",
+		);
+	});
+
+	test("removes bidi controls around visible text", () => {
+		expect(actuallyNonEmptyStringOrNull("\u202Etest\u061C")).toBe("test");
+	});
+
+	test.each([
+		{
+			why: "scotland flag",
+			value:
+				"\ud83c\udff4\udb40\udc67\udb40\udc62\udb40\udc73\udb40\udc63\udb40\udc74\udb40\udc7f",
+		},
 		{
 			why: "rainbow flag",
 			value: "she/her \ud83c\udff3\ufe0f\u200d\ud83c\udf08",

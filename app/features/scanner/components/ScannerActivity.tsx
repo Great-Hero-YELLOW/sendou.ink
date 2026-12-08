@@ -1,5 +1,6 @@
 import * as React from "react";
 import { useTranslation } from "react-i18next";
+import { useMatches } from "react-router";
 import { Spinner } from "~/components/elements/Spinner";
 import { Image } from "~/components/Image";
 import {
@@ -7,6 +8,7 @@ import {
 	ActivityButton,
 	RecDot,
 } from "~/components/layout/ActivityButton";
+import type { SendouRouteHandle } from "~/utils/remix.server";
 import { navIconUrl } from "~/utils/urls";
 import {
 	SCANNER_OVERRIDE_ACTIONS,
@@ -25,19 +27,29 @@ const ScannerActivityLive = React.lazy(() =>
 
 /**
  * The scanner's capture in the header: shown while one runs or failed, and
- * idle (to start one from any page) once this browser has captured before.
+ * idle (to start one from any page) once this browser has captured before,
+ * and always on routes asking for it (`showScanner`).
  * The idle button is left out on mobile.
  */
 export function ScannerActivity() {
 	const overridden = useScannerActivityOverride();
 	const captureStatus = useCaptureStatus();
 	const capturedBefore = useCapturedBefore();
+	const matches = useMatches();
+	const isScannerRoute = matches.some(
+		(match) => (match.handle as SendouRouteHandle | undefined)?.showScanner,
+	);
 
 	const status =
 		overridden === undefined ? captureStatus : (overridden?.status ?? null);
 
 	if (status === null) return null;
-	if (status === "idle" && overridden === undefined && !capturedBefore) {
+	if (
+		status === "idle" &&
+		overridden === undefined &&
+		!capturedBefore &&
+		!isScannerRoute
+	) {
 		return null;
 	}
 

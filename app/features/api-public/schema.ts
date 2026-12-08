@@ -176,8 +176,8 @@ export type GetTournamentTeamsResponse = Array<{
 		userId: number;
 		/** @example "Sendou" */
 		name: string;
-		/** @example "79237403620945920" */
-		discordId: string;
+		/** `null` for a player added by the organizer of a LAN tournament without a sendou.ink account. @example "79237403620945920" */
+		discordId: string | null;
 		/** @example "https://sendou.nyc3.cdn.digitaloceanspaces.com/avatar-274-6fc41a44b069a0d2152ac06d1e496c6c.webp" */
 		avatarUrl: string | null;
 		/** @example "FI" */
@@ -314,7 +314,17 @@ export type GetTournamentMatchesResponse = Array<{
 	/** `null` while the set is in progress. */
 	winnerTeamId: number | null;
 	/** Maps played so far with their results, in the order they were played. Upcoming maps are not included, see GET /api/tournament-match/{matchId} for those. */
-	playedMaps: Array<MapListMap>;
+	playedMaps: Array<
+		MapListMap & {
+			/** Players' uploaded replays of the map, read by the sendou.ink scanner, earliest scanned first. Each player's replay is from their own point of view. Empty when none was scanned or they can no longer be watched (30 days after the upload or after a game update). */
+			replays: Array<{
+				/** The player whose point of view the replay is. */
+				userId: number;
+				/** @example "RPUJ-64TX-BB8V-S34F" */
+				replayCode: string;
+			}>;
+		}
+	>;
 	/** @example "https://sendou.ink/to/9/matches/695" */
 	url: string;
 }>;

@@ -2,12 +2,16 @@ import type { Page } from "@playwright/test";
 import { articlePage } from "~/utils/urls";
 import { navigate } from "../../helpers/playwright";
 
-/** `/a/:slug` */
+/** `/a/:slug`, one article */
 export class ArticlePage {
 	private readonly page: Page;
+	readonly locators;
 
 	constructor(page: Page) {
 		this.page = page;
+		this.locators = {
+			byline: page.getByTestId("article-byline"),
+		};
 	}
 
 	async goto(slug: string) {
@@ -15,17 +19,16 @@ export class ArticlePage {
 	}
 
 	heading(title: string) {
-		// the markdown body repeats the title as its own h1, the page h1 comes first
-		return this.page.getByRole("heading", { level: 1, name: title }).first();
+		return this.page
+			.getByRole("article")
+			.getByRole("heading", { level: 1, name: title, exact: true });
 	}
 
 	authorLink(name: string) {
-		return this.page
-			.getByRole("link", { name })
-			.and(this.page.locator('[href^="/u/"]'));
+		return this.locators.byline.getByRole("link", { name, exact: true });
 	}
 
 	text(content: string) {
-		return this.page.getByText(content);
+		return this.page.getByRole("article").getByText(content);
 	}
 }

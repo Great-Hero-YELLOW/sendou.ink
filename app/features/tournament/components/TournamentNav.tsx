@@ -5,6 +5,7 @@ import {
 	LayoutGrid,
 	Medal,
 	Menu,
+	RadioTower,
 	ScrollText,
 	Settings,
 	Trophy,
@@ -20,6 +21,7 @@ import { SendouButton } from "~/components/elements/Button";
 import { SendouPopover } from "~/components/elements/Popover";
 import { DANGEROUS_CAN_ACCESS_DEV_CONTROLS } from "~/features/admin/core/dev-controls";
 import { useUser } from "~/features/auth/core/user";
+import { tournamentBroadcastsPage } from "~/features/broadcast/broadcast-urls";
 import type { Tournament } from "~/features/tournament-bracket/core/Tournament";
 import { tournamentBracketsPage } from "~/features/tournament-bracket/tournament-bracket-urls";
 import { useIsomorphicLayoutEffect } from "~/hooks/useIsomorphicLayoutEffect";
@@ -45,6 +47,7 @@ type NavItemKey =
 	| "matches"
 	| "teams"
 	| "streams"
+	| "broadcast"
 	| "results"
 	| "rules"
 	| "lfg"
@@ -69,6 +72,7 @@ const PRIORITY_ORDER: NavItemKey[] = [
 	"lfg",
 	"streams",
 	"rules",
+	"broadcast",
 	"admin",
 ];
 
@@ -82,11 +86,12 @@ export function TournamentNav({
 	const { t } = useTranslation(["tournament"]);
 	const navItems = useNavItems({ tournament, streamsCount });
 	const { visibleCount, containerRef, measureRef } = useNavOverflow(
-		navItems.length,
+		navItems.map((item) => item.key).join(),
 	);
 	const [overflowOpen, setOverflowOpen] = React.useState(false);
 
-	const overflowItems = navItems.slice(visibleCount);
+	const overflowItems =
+		visibleCount === null ? [] : navItems.slice(visibleCount);
 
 	const { name, subtext } = tournamentNameParts(tournament);
 
@@ -105,7 +110,9 @@ export function TournamentNav({
 				<div className={styles.identityText}>
 					<span className={clsx(styles.identityName, "truncate")}>{name}</span>
 					{subtext ? (
-						<span className={styles.identitySubtext}>{subtext}</span>
+						<span className={styles.identitySubtext}>
+							<span className="truncate">{subtext}</span>
+						</span>
 					) : null}
 				</div>
 			</NavLink>
@@ -113,14 +120,33 @@ export function TournamentNav({
 			<div className={styles.separator} aria-hidden="true" />
 
 			<div className={styles.itemsWrapper} ref={containerRef}>
-				<ul className={styles.items} ref={measureRef}>
+				<ul
+					className={clsx(styles.items, {
+						[styles.itemsUnmeasured]: visibleCount === null,
+					})}
+					ref={measureRef}
+				>
 					{navItems.map((item, index) => (
 						<li
 							key={item.key}
 							className={styles.itemSlot}
-							data-hidden={index >= visibleCount ? "true" : undefined}
+							data-hidden={
+								visibleCount !== null && index >= visibleCount
+									? "true"
+									: undefined
+							}
 						>
 							<NavItemLink item={item} />
+							{visibleCount === null ? (
+								<SendouButton
+									variant="minimal"
+									size="big"
+									icon={<Menu />}
+									aria-hidden="true"
+									tabIndex={-1}
+									className={styles.overflowHint}
+								/>
+							) : null}
 						</li>
 					))}
 				</ul>
@@ -271,14 +297,34 @@ function useNavItems({
 		};
 	}
 
+	// the outro (results, bracket, thanks for watching) runs after the last match
+	if (tournament.isOrganizerOrStreamer(user) && !tournament.ctx.isFinalized) {
+		items.broadcast = {
+			key: "broadcast",
+			label: t("tournament:nav.broadcast"),
+			to: tournamentBroadcastsPage(tournament.ctx.id),
+			icon: <RadioTower />,
+			end: false,
+			testId: "broadcast-tab",
+		};
+	}
+
 	const showAdmin =
 		tournament.isOrganizer(user) &&
 		(!tournament.ctx.isFinalized || DANGEROUS_CAN_ACCESS_DEV_CONTROLS);
-	if (showAdmin) {
+	// streamers and pool captains of a LAN get the stations board only
+	const showStationsBoardOnly =
+		!showAdmin &&
+		tournament.isLan &&
+		!tournament.ctx.isFinalized &&
+		tournament.canSeeStationsBoard(user);
+	if (showAdmin || showStationsBoardOnly) {
 		items.admin = {
 			key: "admin",
 			label: t("tournament:nav.admin"),
-			to: tournamentAdminPage(tournament.ctx.id),
+			to: showStationsBoardOnly
+				? `${tournamentAdminPage(tournament.ctx.id)}/board`
+				: tournamentAdminPage(tournament.ctx.id),
 			icon: <Settings />,
 			end: false,
 			testId: "admin-tab",
@@ -319,28 +365,35 @@ function NavItemLink({
 	);
 }
 
-// space for the absolutely positioned overflow hamburger: its 28px icon box plus breathing room
+// space for the absolutely positioned overflow hamburger: its 28px icon box plus breathing room, kept in sync with `.itemsUnmeasured`
 const HAMBURGER_WIDTH = 36;
 
-function useNavOverflow(totalItems: number) {
+/**
+ * How many items fit before the hamburger, `null` until measured: the server render (and the first one in
+ * the browser) leaves it to CSS, which wraps what does not fit out of view and shows a stand-in hamburger.
+ * Measured again whenever the set of items (`itemKeys`) changes, the nav or an item resizes or fonts load.
+ */
+function useNavOverflow(itemKeys: string) {
 	const containerRef = React.useRef<HTMLDivElement>(null);
 	const measureRef = React.useRef<HTMLUListElement>(null);
-	const [visibleCount, setVisibleCount] = React.useState(totalItems);
+	const [visibleCount, setVisibleCount] = React.useState<number | null>(null);
 
 	useIsomorphicLayoutEffect(() => {
 		const container = containerRef.current;
 		const list = measureRef.current;
 		if (!container || !list) return;
 
-		const slots = Array.from(list.children) as HTMLElement[];
-
 		const computeVisible = () => {
+			// read fresh: items swapped for others (another tournament, same count) are new elements
+			const slots = Array.from(list.children) as HTMLElement[];
 			const containerWidth = container.getBoundingClientRect().width;
-			const listLeft = list.getBoundingClientRect().left;
-			// rendered right edges relative to the list start, so the real flex gaps are accounted for
-			const rightEdges = slots.map(
-				(slot) => slot.getBoundingClientRect().right - listLeft,
-			);
+			const gap = Number.parseFloat(getComputedStyle(list).columnGap) || 0;
+			// summed from widths, the unmeasured list wraps so the slots' positions can't be used
+			let rightEdge = -gap;
+			const rightEdges = slots.map((slot) => {
+				rightEdge += gap + slot.getBoundingClientRect().width;
+				return rightEdge;
+			});
 
 			const totalWidth = rightEdges.at(-1) ?? 0;
 			if (totalWidth <= containerWidth) {
@@ -350,8 +403,8 @@ function useNavOverflow(totalItems: number) {
 
 			const available = containerWidth - HAMBURGER_WIDTH;
 			let count = 0;
-			for (const rightEdge of rightEdges) {
-				if (rightEdge <= available) {
+			for (const edge of rightEdges) {
+				if (edge <= available) {
 					count++;
 				} else {
 					break;
@@ -364,12 +417,17 @@ function useNavOverflow(totalItems: number) {
 
 		const observer = new ResizeObserver(() => computeVisible());
 		observer.observe(container);
-		for (const slot of slots) {
+		for (const slot of Array.from(list.children)) {
 			observer.observe(slot);
 		}
 
-		return () => observer.disconnect();
-	}, [totalItems]);
+		document.fonts.addEventListener("loadingdone", computeVisible);
+
+		return () => {
+			observer.disconnect();
+			document.fonts.removeEventListener("loadingdone", computeVisible);
+		};
+	}, [itemKeys]);
 
 	return { visibleCount, containerRef, measureRef };
 }

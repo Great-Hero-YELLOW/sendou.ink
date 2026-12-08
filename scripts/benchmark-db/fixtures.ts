@@ -106,6 +106,7 @@ export interface Fixtures {
 		ownerUserId: number;
 		wins: { trophyId: number; userId: number };
 	} | null;
+	trophyCreatorId: number | null;
 	manyUserIds: number[] | null;
 	manyTournamentTeamIds: number[] | null;
 	notification: { userId: number; type: Tables["Notification"]["type"] } | null;
@@ -123,6 +124,8 @@ export interface Fixtures {
 		atMs: number;
 		sinceTimestamp: number;
 	} | null;
+	/** The map the benchmark's actor (`heavyUser`) has the most map note tabs of. */
+	heavyMapNoteStageId: StageId | null;
 	lfgPostId: number | null;
 	lfgTournament: { tournamentId: number; teamId: number } | null;
 	auditTournamentId: number | null;
@@ -141,6 +144,7 @@ export interface Fixtures {
 	imageId: number | null;
 	vod: { userId: number; videoId: number } | null;
 	apiTokenUserId: number | null;
+	discordTokenUserId: number | null;
 	logInLinkCode: string | null;
 	modNoteId: number | null;
 	scannerIngest: {
@@ -175,6 +179,23 @@ export interface Fixtures {
 	feedCommentItemIds: string[] | null;
 	/** Posts with the most reactions. Null until users have reacted. */
 	feedReactionItemIds: string[] | null;
+	/** Newest overlay broadcast and the chat rooms of the newest broadcasts. */
+	broadcast: {
+		tournamentId: number;
+		channel: Pick<Tables["TournamentBroadcast"], "platform" | "account">;
+		chatRoomIds: number[];
+	} | null;
+	/** Newest user OBS URL, one pointed at a broadcast first. */
+	broadcastProgram: {
+		programKey: string;
+		userId: number;
+		/** Tournament of the broadcast it shows. */
+		tournamentId: number | null;
+	} | null;
+	/** Matches of the tournament with the most matches. */
+	manyTournamentMatchIds: number[] | null;
+	/** Token of the newest personal calendar feed. */
+	calendarFeedToken: string | null;
 }
 
 /**
@@ -242,6 +263,7 @@ export async function resolveFixtures(): Promise<Fixtures> {
 		badgeAuthorId: await resolveBadgeAuthorId(),
 		badgeManagerUserId: await resolveBadgeManagerUserId(),
 		trophy: await resolveTrophy(),
+		trophyCreatorId: await resolveTrophyCreatorId(),
 		manyUserIds: await resolveManyUserIds(heavyTournamentId),
 		manyTournamentTeamIds:
 			await resolveManyTournamentTeamIds(heavyTournamentId),
@@ -249,6 +271,7 @@ export async function resolveFixtures(): Promise<Fixtures> {
 		heavyAssociation: await resolveHeavyAssociation(),
 		lfgAuthorId: await resolveLfgAuthorId(),
 		heavyLobby: await resolveHeavyLobby(),
+		heavyMapNoteStageId: await resolveHeavyMapNoteStageId(heavyUser),
 		lfgPostId: await resolveLfgPostId(),
 		lfgTournament: await resolveLfgTournament(),
 		auditTournamentId: (await resolveAuditTournamentId()) ?? heavyTournamentId,
@@ -260,6 +283,7 @@ export async function resolveFixtures(): Promise<Fixtures> {
 		imageId: await resolveImageId(),
 		vod: await resolveVod(),
 		apiTokenUserId: await resolveApiTokenUserId(),
+		discordTokenUserId: await resolveDiscordTokenUserId(),
 		logInLinkCode: await resolveLogInLinkCode(),
 		modNoteId: await resolveModNoteId(),
 		scannerIngest: await resolveScannerIngest(),
@@ -277,6 +301,10 @@ export async function resolveFixtures(): Promise<Fixtures> {
 		siteTotalCounts: await resolveSiteTotalCounts(),
 		feedCommentItemIds: await resolveFeedCommentItemIds(),
 		feedReactionItemIds: await resolveFeedReactionItemIds(),
+		broadcast: await resolveBroadcast(),
+		broadcastProgram: await resolveBroadcastProgram(),
+		manyTournamentMatchIds: await resolveManyTournamentMatchIds(),
+		calendarFeedToken: await resolveCalendarFeedToken(),
 	};
 
 	const nullFixtures = Object.entries(fixtures)
@@ -1155,6 +1183,19 @@ async function resolveTrophy() {
 	};
 }
 
+async function resolveTrophyCreatorId() {
+	const row = await db
+		.selectFrom("Trophy")
+		.select(({ fn }) => ["creatorId", fn.countAll<number>().as("count")])
+		.where("creatorId", "is not", null)
+		.groupBy("creatorId")
+		.orderBy("count", "desc")
+		.limit(1)
+		.executeTakeFirst();
+
+	return row?.creatorId ?? null;
+}
+
 async function resolveManyUserIds(heavyTournamentId: number | null) {
 	if (heavyTournamentId !== null) {
 		const rows = await db
@@ -1426,6 +1467,16 @@ async function resolveVod() {
 async function resolveApiTokenUserId() {
 	const row = await db
 		.selectFrom("ApiToken")
+		.select("userId")
+		.limit(1)
+		.executeTakeFirst();
+
+	return row?.userId ?? null;
+}
+
+async function resolveDiscordTokenUserId() {
+	const row = await db
+		.selectFrom("UserDiscordToken")
 		.select("userId")
 		.limit(1)
 		.executeTakeFirst();
@@ -1818,4 +1869,98 @@ async function resolveFeedReactionItemIds() {
 		.execute();
 
 	return rows.length > 0 ? rows.map((row) => row.itemId) : null;
+}
+
+async function resolveBroadcast() {
+	const rows = await db
+		.selectFrom("TournamentBroadcast")
+		.select(["tournamentId", "platform", "account", "chatRoomId"])
+		.orderBy("id", "desc")
+		.limit(25)
+		.execute();
+	const [newest] = rows;
+	if (!newest) return null;
+
+	return {
+		tournamentId: newest.tournamentId,
+		channel: { platform: newest.platform, account: newest.account },
+		chatRoomIds: rows
+			.map((row) => row.chatRoomId)
+			.filter((id) => typeof id === "number"),
+	};
+}
+
+async function resolveBroadcastProgram() {
+	const row = await db
+		.selectFrom("UserBroadcastSetup")
+		.leftJoin(
+			"TournamentBroadcast",
+			"TournamentBroadcast.id",
+			"UserBroadcastSetup.broadcastId",
+		)
+		.select([
+			"UserBroadcastSetup.programKey",
+			"UserBroadcastSetup.userId",
+			"TournamentBroadcast.tournamentId",
+		])
+		.orderBy(sql`"UserBroadcastSetup"."broadcastId" is not null`, "desc")
+		.orderBy("UserBroadcastSetup.id", "desc")
+		.limit(1)
+		.executeTakeFirst();
+	if (!row) return null;
+
+	return {
+		programKey: row.programKey,
+		userId: row.userId,
+		tournamentId: row.tournamentId,
+	};
+}
+
+async function resolveManyTournamentMatchIds() {
+	const tournamentId = await resolveHeaviestBracketTournamentId();
+	if (tournamentId === null) return null;
+
+	const rows = await db
+		.selectFrom("TournamentMatch")
+		.innerJoin(
+			"TournamentStage",
+			"TournamentStage.id",
+			"TournamentMatch.stageId",
+		)
+		.select("TournamentMatch.id")
+		.where("TournamentStage.tournamentId", "=", tournamentId)
+		.limit(64)
+		.execute();
+
+	return rows.length > 0 ? rows.map((row) => row.id) : null;
+}
+
+async function resolveCalendarFeedToken() {
+	const row = await db
+		.selectFrom("UserCalendarFeed")
+		.select("UserCalendarFeed.token")
+		.orderBy("UserCalendarFeed.id", "desc")
+		.limit(1)
+		.executeTakeFirst();
+
+	return row?.token ?? null;
+}
+
+async function resolveHeavyMapNoteStageId(heavyUser: { id: number } | null) {
+	if (!heavyUser) return null;
+
+	const row = await db
+		.selectFrom("MapNoteTab")
+		.innerJoin("MapNote", "MapNote.id", "MapNoteTab.noteId")
+		.select(({ fn }) => [
+			"MapNoteTab.stageId",
+			fn.countAll<number>().as("count"),
+		])
+		.where("MapNote.authorId", "=", heavyUser.id)
+		.groupBy("MapNoteTab.stageId")
+		.orderBy("count", "desc")
+		.limit(1)
+		.executeTakeFirst();
+
+	return row?.stageId ?? null;
 }

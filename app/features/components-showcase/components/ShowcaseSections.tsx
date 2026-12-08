@@ -239,6 +239,12 @@ function ButtonsSection() {
 					</SendouButton>
 				</ComponentRow>
 
+				<ComponentRow label="Outlined Warning">
+					<SendouButton variant="outlined-warning">
+						Outlined Warning
+					</SendouButton>
+				</ComponentRow>
+
 				<ComponentRow label="Minimal">
 					<SendouButton variant="minimal">Minimal Button</SendouButton>
 				</ComponentRow>
@@ -434,6 +440,15 @@ function AlertsSection() {
 
 				<ComponentRow label="Tiny">
 					<Alert tiny>This is a tiny alert message.</Alert>
+				</ComponentRow>
+
+				<ComponentRow label="With an action">
+					<Alert
+						action={<SendouButton size="small">Add stations</SendouButton>}
+					>
+						This tournament has no stations. Add them to see which match is
+						played where.
+					</Alert>
 				</ComponentRow>
 			</div>
 		</SendouSection>
@@ -1683,6 +1698,8 @@ const USER_CARD_DATA = {
 	customUrl: "sendou",
 	banner: { type: "STAGE", stageId: 5 },
 	shortBio: "Very show bio goes here maybe max two lines that gets clamped.",
+	pronouns: { subject: "he", object: "him" },
+	isPlaceholder: false,
 	customTheme: null,
 	friendCode: "1234-1234-1234",
 	freeAgentPostId: 1,
@@ -3201,6 +3218,20 @@ const GLOBAL_STATUS_EXAMPLES: Array<{
 		},
 	},
 	{
+		id: "to-waiting-for-station",
+		name: "Tournament waiting for a station",
+		status: {
+			state: "TO_WAITING_FOR_STATION",
+			url: tournamentPage(1),
+			roundName: "Winners Round 2",
+			eta: {
+				earliest: Date.now() + 15 * 60 * 1000,
+				latest: Date.now() + 25 * 60 * 1000,
+			},
+			...SEED_TOURNAMENT,
+		},
+	},
+	{
 		id: "to-match",
 		name: "Tournament match",
 		status: {
@@ -3228,6 +3259,7 @@ const VOICE_EXAMPLES: Array<{
 	{ id: "CONNECTED", name: "Connected" },
 	{ id: "RECONNECTING", name: "Reconnecting" },
 	{ id: "FAILED", name: "Failed" },
+	{ id: "DISCONNECTED", name: "Disconnected" },
 ];
 
 const SCANNER_EXAMPLES = [
@@ -3419,6 +3451,14 @@ function mockScannerActivity(id: ScannerExampleId): ScannerActivityState {
 		stats: isRunning
 			? { games: 5, uploaded: id === "uploading" ? 4 : 5, clips: 12 }
 			: null,
+		broadcast:
+			id === "inGame"
+				? {
+						tournamentId: 1,
+						slug: "sendouink",
+						error: "Couldn't tell the broadcast the game started (HTTP 403)",
+					}
+				: null,
 	};
 }
 

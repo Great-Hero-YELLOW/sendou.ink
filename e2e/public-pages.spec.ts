@@ -1,7 +1,6 @@
 import { ADMIN_ID } from "~/features/admin/admin-constants";
-import { databaseTimestampNow } from "~/utils/dates";
+import { calendarSlot } from "./helpers/calendar-slot";
 import { expect, expectNoErrorPage, test } from "./helpers/playwright";
-import { ArticlesPage } from "./pages/articles/articles-page";
 import { BuildsPage } from "./pages/builds/builds-page";
 import { WeaponBuildsPage } from "./pages/builds/weapon-builds-page";
 import { CalendarPage } from "./pages/calendar/calendar-page";
@@ -19,19 +18,13 @@ import { UserPage } from "./pages/user/user-page";
 
 const PUBLIC_USER = {
 	discordId: "123456789012345678",
-	discordName: "Chirpy",
+	defaultName: "Chirpy",
 };
 const BUILD_WEAPON_ID = 40;
 const BUILD_WEAPON_SLUG = "splattershot";
 const EVENT_NAME = "Ink Clash Open";
 const TOURNAMENT_NAME = "Public Pages Cup";
 const ICS_EVENT_NAME = "ICS Feed Cup";
-
-const ARTICLE = {
-	slug: "results-from-riptide-2025",
-	title: "Results from Riptide 2025",
-	author: "YELLOW",
-};
 
 test.describe("Public pages", () => {
 	test("renders public pages for a logged-out visitor", async ({
@@ -40,13 +33,14 @@ test.describe("Public pages", () => {
 	}) => {
 		const user = await factories.UserFactory.create({
 			discordId: PUBLIC_USER.discordId,
-			discordName: PUBLIC_USER.discordName,
+			defaultName: PUBLIC_USER.defaultName,
 		});
 		await factories.BuildFactory.create({
 			ownerId: user.id,
 			weaponSplIds: [BUILD_WEAPON_ID],
 		});
-		const startTimes = [databaseTimestampNow()];
+		const eventSlot = calendarSlot();
+		const startTimes = [eventSlot.startTime];
 		await factories.CalendarEventFactory.create({
 			authorId: ADMIN_ID,
 			name: EVENT_NAME,
@@ -63,11 +57,14 @@ test.describe("Public pages", () => {
 		await expectNoErrorPage(page);
 		await expect(front.locators.welcomeBanner).toBeVisible();
 
+		const welcome = await front.openWelcomeBanner();
+		await expect(welcome.locators.heading).toBeVisible();
+
 		const userPage = new UserPage(page);
 		await userPage.goto(user.id);
 		await expectNoErrorPage(page);
 		await expect(
-			userPage.usernameHeading(PUBLIC_USER.discordName),
+			userPage.usernameHeading(PUBLIC_USER.defaultName),
 		).toBeVisible();
 
 		const builds = new BuildsPage(page);
@@ -78,7 +75,7 @@ test.describe("Public pages", () => {
 		await expect(weaponBuilds.locators.buildCards).toHaveCount(1);
 
 		const calendar = new CalendarPage(page);
-		await calendar.goto();
+		await calendar.goto(eventSlot.day);
 		await expectNoErrorPage(page);
 		await expect(calendar.tournamentCard(EVENT_NAME)).toBeVisible();
 		await expect(calendar.tournamentCard(TOURNAMENT_NAME)).toBeVisible();
@@ -129,35 +126,21 @@ test.describe("Public pages", () => {
 		await expect(logInPopover.locators.logInButton).toBeVisible();
 	});
 
-	test("lists articles and renders one by slug", async ({ page }) => {
-		const articles = new ArticlesPage(page);
-		await articles.goto();
-		await expectNoErrorPage(page);
-
-		const article = await articles.openArticle(ARTICLE.title);
-		await expect(article.heading(ARTICLE.title)).toBeVisible();
-		await expect(article.authorLink(ARTICLE.author)).toBeVisible();
-
-		await article.goto(ARTICLE.slug);
-		await expect(article.heading(ARTICLE.title)).toBeVisible();
-		await expect(
-			article.text("largest North American Splatoon LAN in history"),
-		).toBeVisible();
-	});
-
 	test("redirects moved URLs, renders 404 for unknown ones and serves the calendar feed", async ({
 		page,
 		factories,
 	}) => {
+		// the feed answers 204 with nothing to list
 		await factories.CalendarEventFactory.create({
 			authorId: ADMIN_ID,
 			name: ICS_EVENT_NAME,
-			startTimes: [databaseTimestampNow()],
+			startTimes: [calendarSlot(1).startTime],
 		});
 
 		const errorPage = new ErrorPage(page);
 		await errorPage.goto("/u");
 		await expect(page).toHaveURL("/?search=open&type=users");
+		await expect(new FrontPage(page).locators.welcomeBanner).toBeVisible();
 		await expect(errorPage.locators.root).toHaveCount(0);
 
 		await errorPage.goto("/this-page-does-not-exist");
@@ -170,6 +153,7 @@ test.describe("Public pages", () => {
 		const calendar = new CalendarPage(page);
 		const feed = await calendar.fetchICalFeed();
 		expect(feed.status).toBe(200);
+		// which events the feed lists is covered by the loader's unit test
 		expect(feed.body).toContain("BEGIN:VCALENDAR");
 		expect(feed.body).toContain(ICS_EVENT_NAME);
 	});

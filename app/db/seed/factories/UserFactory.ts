@@ -6,8 +6,15 @@ import * as AdminRepository from "~/features/admin/AdminRepository.server";
 import { ADMIN_ID } from "~/features/admin/admin-constants";
 import * as DiscordAvatar from "~/features/auth/core/DiscordAvatar.server";
 import * as MatchProfileRepository from "~/features/match-profile/MatchProfileRepository.server";
+import * as TournamentTeamRepository from "~/features/tournament/TournamentTeamRepository.server";
 import * as UserCardRepository from "~/features/user-card/UserCardRepository.server";
+import {
+	DEFAULT_WIDGETS,
+	withTrophyWidget,
+} from "~/features/user-page/core/widgets/portfolio";
+import type { StoredWidget } from "~/features/user-page/core/widgets/types";
 import * as UserRepository from "~/features/user-page/UserRepository.server";
+import { isSupporter } from "~/modules/permissions/utils";
 import { invariant } from "~/utils/invariant";
 import {
 	DEV_TEST_ID,
@@ -36,7 +43,12 @@ type MatchProfileArgs = Parameters<
 	typeof MatchProfileRepository.updateOwnMatchProfile
 >[0];
 
-type Role = "ARTIST" | "VIDEO_ADDER" | "TOURNAMENT_ORGANIZER" | "API_ACCESSER";
+type Role =
+	| "ARTIST"
+	| "VIDEO_ADDER"
+	| "TOURNAMENT_ORGANIZER"
+	| "API_ACCESSER"
+	| "PUBLIC_MAP_NOTE_ADDER";
 
 type Options = {
 	plusTier?: Tables["PlusTier"]["tier"];
@@ -45,6 +57,8 @@ type Options = {
 	roles?: Array<Role>;
 	/** SendouQ match profile, submitted as the user themselves. */
 	matchProfile?: Partial<MatchProfileArgs>;
+	/** Avoids Splattercolor Screen: enabled the way the settings do it, or `OLD` for the setting it replaces left on. */
+	noScreen?: "ENABLED" | "OLD";
 	/** Ban as an admin lays one down: `1` for good, or the date it lifts on. */
 	ban?: Omit<Parameters<typeof AdminRepository.banUser>[0], "userId">;
 	/** Division the user played their last season in. */
@@ -74,12 +88,15 @@ const EMPTY_CARD: CardArgs = {
 
 const PATRONAGE_LENGTH = { years: 1 };
 
+const DISCORD_EPOCH_MS = 1420070400000n;
+/** Old enough for the roles an aged Discord account gets, e.g. `CALENDAR_EVENT_ADDER`. */
+const FAKE_DISCORD_ACCOUNT_CREATED_AT = new Date("2023-06-01T00:00:00Z");
+
 const EMPTY_MATCH_PROFILE: MatchProfileArgs = {
 	mapModePreferences: { modes: [], pool: [] },
 	vc: "NO",
 	languages: [],
 	weaponPool: [],
-	noScreen: 0,
 };
 
 const GRANT_ROLE: Record<Role, (userId: number) => Promise<unknown>> = {
@@ -87,13 +104,14 @@ const GRANT_ROLE: Record<Role, (userId: number) => Promise<unknown>> = {
 	VIDEO_ADDER: AdminRepository.makeVideoAdderByUserId,
 	TOURNAMENT_ORGANIZER: AdminRepository.makeTournamentOrganizerByUserId,
 	API_ACCESSER: AdminRepository.makeApiAccesserByUserId,
+	PUBLIC_MAP_NOTE_ADDER: AdminRepository.makePublicMapNoteAdderByUserId,
 };
 
 /** Columns outside `UserRepository.upsert` (patron status, plus tier, match profile) are set by their owning repository function. */
 export const { create, createMany } = defineFactory({
 	defaults: ({ seq }) => ({
 		discordId: fakeDiscordId(seq),
-		discordName: unique(() => faker.internet.username()),
+		defaultName: unique(() => faker.internet.username()),
 		discordUniqueName: null,
 		discordAvatar: null,
 		twitch: null,
@@ -128,6 +146,20 @@ export const { create, createMany } = defineFactory({
 	applyOptions: (user, options: Options) => grant(user.id, options),
 });
 
+/** A player without an account an organizer added to a LAN tournament, see `User.isPlaceholder`. Add it to a team with `TournamentTeamFactory`. */
+export const { create: createPlaceholder } = defineFactory({
+	defaults: () => ({
+		name: unique(() => faker.internet.username()),
+		inGameName: null,
+	}),
+	insert: TournamentTeamRepository.insertPlaceholderPlayer,
+});
+
+/** The fake players of test tournaments (`User.isFakePlayer`), which a migration creates in production. Add them to teams with `TournamentTeamFactory.createFakeTeams`. */
+export function createFakePlayerPool() {
+	return TournamentTeamRepository.insertFakePlayerPool();
+}
+
 /** Sets the user's friend code as submitted by themselves. */
 export function setFriendCode(userId: number, friendCode = fakeFriendCode()) {
 	return UserRepository.insertFriendCode({
@@ -141,12 +173,18 @@ function fakeFriendCode() {
 	return `${faker.string.numeric(4)}-${faker.string.numeric(4)}-${faker.string.numeric(4)}`;
 }
 
-/** Snowflake-like: 42 bits of timestamp, `seq` in the low 22. Must stay 10+ chars or `userByIdentifierQuery` reads it as a row id. */
 function fakeDiscordId(seq: number) {
-	const DISCORD_EPOCH_MS = 1420070400000n;
-	const FAKE_CREATED_AT_MS = 1685577600000n; // 2023-06-01
+	return discordIdCreatedAt(FAKE_DISCORD_ACCOUNT_CREATED_AT, seq);
+}
 
-	return String(((FAKE_CREATED_AT_MS - DISCORD_EPOCH_MS) << 22n) + BigInt(seq));
+/**
+ * Discord id (snowflake) of an account created at `date`: 42 bits of timestamp, `seq` in the low 22. Pass a recent
+ * date for an account too new for the aged account roles. Must stay 10+ chars or `userByIdentifierQuery` reads it as a row id.
+ */
+export function discordIdCreatedAt(date: Date, seq = 0) {
+	return String(
+		((BigInt(date.getTime()) - DISCORD_EPOCH_MS) << 22n) + BigInt(seq),
+	);
 }
 
 /** Saves profile fields as the user; like the profile page, fields left out keep their current value. */
@@ -172,8 +210,6 @@ async function currentProfile(userId: number): Promise<ProfileArgs> {
 			"inGameName",
 			"commissionText",
 			"commissionsOpen",
-			"favoriteTrophyIds",
-			"hiddenTrophyIds",
 			"customAvatarImgId",
 		])
 		.where("id", "=", userId)
@@ -347,6 +383,7 @@ export async function grant(
 		patronTier,
 		roles,
 		matchProfile,
+		noScreen,
 		ban,
 		div,
 		divSeason,
@@ -388,6 +425,17 @@ export async function grant(
 		);
 	}
 
+	if (noScreen === "ENABLED") {
+		await actAs(userId, () => MatchProfileRepository.enableOwnNoScreen());
+	} else if (noScreen === "OLD") {
+		// nothing in the app writes the old setting anymore
+		await db
+			.updateTable("User")
+			.set({ noScreen: 1 })
+			.where("User.id", "=", userId)
+			.execute();
+	}
+
 	if (ban) {
 		await AdminRepository.banUser({ userId, ...ban });
 	}
@@ -408,6 +456,67 @@ export async function grant(
 
 	if (customTheme) {
 		await actAs(userId, () => UserRepository.updateOwnCustomTheme(customTheme));
+	}
+}
+
+/** The default layout from before trophies took the badge widget's place, which badge owners keep. */
+export function defaultWidgetsWithBadges(): StoredWidget[] {
+	return DEFAULT_WIDGETS.map((widget) =>
+		widget.id === "trophies-owned"
+			? { id: "badges-owned", settings: { favoriteBadgeIds: [] } }
+			: widget,
+	);
+}
+
+/**
+ * Writes out the layout of every badge owner still on the default layout like the
+ * `20261129204500-trophy-profile-widget` migration does: the old default, with the trophy
+ * widget above badges for trophy winners, in place of the bio when the main slot is full.
+ */
+export async function keepBadgeWidgetForDefaultLayout() {
+	const badgeOwners = await db
+		.selectFrom("User")
+		.select(["User.id", "User.patronTier"])
+		.where(({ exists, selectFrom }) =>
+			exists(
+				selectFrom("BadgeOwner")
+					.select("BadgeOwner.userId")
+					.whereRef("BadgeOwner.userId", "=", "User.id"),
+			),
+		)
+		.where(({ exists, not, selectFrom }) =>
+			not(
+				exists(
+					selectFrom("UserWidget")
+						.select("UserWidget.userId")
+						.whereRef("UserWidget.userId", "=", "User.id"),
+				),
+			),
+		)
+		.execute();
+
+	const trophyOwnerIds = new Set(
+		[
+			...(await db.selectFrom("TrophyOwner").select("userId").execute()),
+			...(await db.selectFrom("SpecialTrophyOwner").select("userId").execute()),
+		].map((row) => row.userId),
+	);
+
+	for (const owner of badgeOwners) {
+		const widgets = defaultWidgetsWithBadges();
+		const supporter = isSupporter(owner);
+
+		await UserRepository.upsertWidgets(
+			owner.id,
+			trophyOwnerIds.has(owner.id)
+				? (withTrophyWidget(widgets, supporter) ??
+						withTrophyWidget(
+							widgets.filter((widget) => widget.id !== "bio"),
+							supporter,
+						) ??
+						widgets)
+				: widgets,
+		);
 	}
 }
 
@@ -433,7 +542,7 @@ async function linkConnections(
 		.selectFrom("User")
 		.select([
 			"discordId",
-			"discordName",
+			"defaultName",
 			"discordUniqueName",
 			"twitch",
 			"youtubeId",
@@ -442,6 +551,11 @@ async function linkConnections(
 		])
 		.where("id", "=", userId)
 		.executeTakeFirstOrThrow();
+	invariant(user.discordId, "A placeholder player has no connections");
 
-	await UserRepository.upsert({ ...user, ...connections });
+	await UserRepository.upsert({
+		...user,
+		discordId: user.discordId,
+		...connections,
+	});
 }

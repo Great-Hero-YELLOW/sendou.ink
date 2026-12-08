@@ -112,6 +112,10 @@
 	font-size: var(--font-sm);
 }
 
+.heatmapStageImage {
+	flex-shrink: 0;
+}
+
 .heatmapCell {
 	--bucket-color: var(--color-bg-higher);
 
@@ -149,7 +153,7 @@
 	&[data-bucket="high"] {
 		--bucket-color: color-mix(
 			in oklab,
-			var(--color-success) 60%,
+			var(--color-success) 45%,
 			var(--color-bg-higher)
 		);
 	}
@@ -157,7 +161,7 @@
 	&[data-bucket="good"] {
 		--bucket-color: color-mix(
 			in oklab,
-			var(--color-success) 30%,
+			var(--color-success) 25%,
 			var(--color-bg-higher)
 		);
 	}

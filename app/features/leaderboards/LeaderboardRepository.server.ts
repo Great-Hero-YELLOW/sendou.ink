@@ -64,6 +64,19 @@ const teamLeaderboardBySeasonQuery = (season: number, before?: number) =>
 					">=",
 					MATCHES_COUNT_NEEDED_FOR_LEADERBOARD,
 				)
+				// shown once the players without an account are claimed
+				.where((teamEb) =>
+					teamEb.not(
+						teamEb.exists(
+							teamEb
+								.selectFrom("SkillTeamUser")
+								.innerJoin("User", "User.id", "SkillTeamUser.userId")
+								.select("SkillTeamUser.userId")
+								.whereRef("SkillTeamUser.skillId", "=", "LatestOfTeam.latestId")
+								.where("User.isPlaceholder", "=", 1),
+						),
+					),
+				)
 				.orderBy("LatestOfTeam.ordinal", "desc")
 				.limit(DEFAULT_LEADERBOARD_MAX_SIZE)
 				.as("Entry"),
@@ -141,9 +154,16 @@ export async function findTeamLeaderboardBySeason({
 			? await findAllTeamSkipIdentifiersBySeason(season)
 			: new Set<SkillTeamIdentifier>(),
 	});
-	const withNonSqPlayersHandled = onlyOneEntryPerUser
+	const withNonSqPlayersMarked = onlyOneEntryPerUser
 		? await markNonSqPlayers({ season, entries, before })
 		: entries;
+	// once the season is over, no more sets can be played to qualify
+	const withNonSqPlayersHandled =
+		onlyOneEntryPerUser && Seasons.current()?.nth !== season
+			? withNonSqPlayersMarked.filter(
+					(entry) => entry.userIdsWithoutEnoughSets.length === 0,
+				)
+			: withNonSqPlayersMarked;
 
 	const oneEntryPerUser = onlyOneEntryPerUser
 		? filterOneEntryPerUser(withNonSqPlayersHandled)
@@ -297,13 +317,28 @@ export async function deleteTeamSkip(args: {
 }
 
 export async function findSeasonsParticipatedInByUserId(userId: number) {
+	// the distinct seasons come off the index alone, so each season's rows are only read until
+	// one counts instead of reading every one of a veteran's thousands of rows
 	const rows = await db
-		.selectFrom("Skill")
-		.select("season")
-		.where("userId", "=", userId)
-		.where((eb) => skillCountsAsSeasonSet(eb, userId))
-		.groupBy("season")
-		.orderBy("season", "desc")
+		.selectFrom((eb) =>
+			eb
+				.selectFrom("Skill")
+				.select("Skill.season")
+				.distinct()
+				.where("Skill.userId", "=", userId)
+				.as("UserSeason"),
+		)
+		.select("UserSeason.season")
+		.where(({ exists, selectFrom }) =>
+			exists(
+				selectFrom("Skill")
+					.select("Skill.id")
+					.where("Skill.userId", "=", userId)
+					.whereRef("Skill.season", "=", "UserSeason.season")
+					.where((eb) => skillCountsAsSeasonSet(eb, userId)),
+			),
+		)
+		.orderBy("UserSeason.season", "desc")
 		.execute();
 
 	return rows.map((row) => row.season);
@@ -433,6 +468,7 @@ export async function findUserSPLeaderboard(
 			"User.plusSkippedForSeasonNth",
 		])
 		.where("Latest.matchesCount", ">=", MATCHES_COUNT_NEEDED_FOR_LEADERBOARD)
+		.where("User.isPlaceholder", "=", 0)
 		.orderBy("Latest.ordinal", "desc")
 		.execute();
 

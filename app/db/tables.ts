@@ -29,10 +29,15 @@ import type {
 	WinLossParticipationArray,
 } from "~/db/tables-json";
 import type { ApiTokenType } from "~/features/api/api-types";
+import type {
+	BroadcastObsAudio,
+	BroadcastSettings,
+	BroadcastStoredState,
+} from "~/features/broadcast/broadcast-types";
 import type { CalendarEventTag } from "~/features/calendar/calendar-types";
 import type {
 	ChatRoomType,
-	PersistedSystemMessageType,
+	SystemMessageType,
 } from "~/features/chat/chat-types";
 import type {
 	FeedFeedbackKind,
@@ -51,10 +56,14 @@ import type {
 	LobbySide,
 	LobbyWeaponRandomizer,
 } from "~/features/lobbies/lobbies-constants";
+import type {
+	MapNoteVisibilityType,
+	MapNoteWeapons,
+} from "~/features/map-notes/map-notes-types";
 import type { TierName } from "~/features/mmr/mmr-constants";
 import type { SkillTeamIdentifier } from "~/features/mmr/mmr-utils";
 import type { Notification as NotificationValue } from "~/features/notifications/notifications-types";
-import type { ScannerMatch } from "~/features/scanner/core/scanner-match";
+import type { StoredScannerMatch } from "~/features/scanner-ingest/core/StoredMatches.server";
 import type { SplatoonRotationType } from "~/features/splatoon-rotations/splatoon-rotations-constants";
 import type {
 	MemberRole,
@@ -147,6 +156,15 @@ interface TeamMember {
 	teamId: number;
 	userId: number;
 	isMainTeam: Generated<DBBoolean>;
+}
+
+/** An earlier membership of a user who left the team and later rejoined it, archived when they rejoin. Their latest membership is the `AllTeamMember` row. */
+interface TeamMemberStint {
+	id: GeneratedAlways<number>;
+	teamId: number;
+	userId: number;
+	joinedAt: number;
+	leftAt: number;
 }
 
 interface Art {
@@ -322,6 +340,23 @@ interface CalendarEventDate {
 	startsAt: number;
 }
 
+/** Where an in-person (LAN) event is held. An event having one is what makes it a LAN. */
+interface CalendarEventVenue {
+	eventId: number;
+	/** E.g. "Hilton Ballroom B" */
+	name: string;
+	/** Display address from the geocoder */
+	address: string;
+	/** From the geocoder, e.g. for the "LAN · Austin" chip. Null if it gave none. */
+	city: string | null;
+	/** ISO 3166-1 alpha-2 */
+	countryCode: string;
+	latitude: number;
+	longitude: number;
+	/** IANA timezone, e.g. "America/Chicago" */
+	timezone: string;
+}
+
 interface CalendarEventResultPlayer {
 	name: string | null;
 	teamId: number;
@@ -335,6 +370,24 @@ interface CalendarEventResultTeam {
 	name: string;
 	placement: number;
 }
+
+/** A supporter's own chat sticker (`<sticker-<id>>`) or emote (`<emote-<id>>`), one id sequence for both. Soft deleted so old messages still render it. */
+interface ChatCustomImage {
+	createdAt: Generated<number>;
+	/** Soft delete marker: the owner can no longer send it, but the file stays in the bucket. */
+	deletedAt: number | null;
+	/** Key of the image in the user submitted image bucket, stored as uploaded (animation kept). */
+	fileName: string;
+	id: GeneratedAlways<number>;
+	kind: ChatCustomImageKind;
+	/** Set when a moderator removed it: its file is deleted and old messages show a placeholder instead. Implies `deletedAt`. */
+	moderatorRemovedAt: number | null;
+	/** A sticker's name is shown as its alt text and matched by the `+` sticker picker. An emote's is its `:shortcode:`, unique among the owner's emotes. */
+	name: string;
+	userId: number;
+}
+
+export type ChatCustomImageKind = "STICKER" | "EMOTE";
 
 interface ChatRoom {
 	/** Set by a routine ~a month after `expiresAt`; messages are kept but access narrows to staff and tournament organizers. */
@@ -358,7 +411,7 @@ interface ChatMessage {
 	publicId: string;
 	roomId: number;
 	/** `null` = a regular user message. */
-	type: PersistedSystemMessageType | null;
+	type: SystemMessageType | null;
 }
 
 interface ChatMessageReadIndicator {
@@ -500,11 +553,41 @@ interface PrivateUserNote {
 	updatedAt: Generated<number>;
 }
 
+/** A map planner plan saved by a user with a text for each tab, shown on the match page when a map of its tabs is played. */
+interface MapNote {
+	id: GeneratedAlways<number>;
+	authorId: number;
+	createdAt: Generated<number>;
+	/** Who besides the author sees the note. */
+	visibility: Generated<MapNoteVisibilityType>;
+	/** The team a `"TEAM"` note is shared with, otherwise `null`. A `"TEAM"` note whose team row is gone is seen by its author only. */
+	teamId: number | null;
+}
+
+/** One tab of a `MapNote`, with the text written for it. */
+interface MapNoteTab {
+	id: GeneratedAlways<number>;
+	noteId: number;
+	/** Its place among the note's tabs from 0. */
+	position: number;
+	stageId: StageId;
+	mode: ModeShort;
+	/** The weapons of the tab's players, for finding notes by them. */
+	weapons: JSONColumnType<MapNoteWeapons>;
+	/** The tab's name, `null` for a tab without one. */
+	title: string | null;
+	/** `null` for a tab saved without a text. */
+	text: string | null;
+	/** The tab as a plan of its own, `PlanEncoding.encode` text. */
+	plan: string;
+}
+
 /** History of user written public texts, kept for moderators to review */
 interface ModAuditLog {
 	id: GeneratedAlways<number>;
-	type: "SENDOUQ_PUBLIC_NOTE";
-	/** Author of the text */
+	/** `CHAT_CUSTOM_IMAGE_REMOVED`: a moderator removed a custom chat sticker or emote, the text describes it. */
+	type: "SENDOUQ_PUBLIC_NOTE" | "CHAT_CUSTOM_IMAGE_REMOVED";
+	/** Author of the text (the moderator for `CHAT_CUSTOM_IMAGE_REMOVED`) */
 	userId: number;
 	text: string;
 	createdAt: Generated<number>;
@@ -626,7 +709,10 @@ interface IngestedMatch {
 	submitterUserId: number | null;
 	/** database timestamp (seconds) the match was played at, when known */
 	playedAt: number | null;
-	data: JSONColumnType<ScannerMatch>;
+	/** the match without its timelines, see `StoredMatches.toStored` */
+	data: JSONColumnType<StoredScannerMatch>;
+	/** Brotli-compressed JSON of the match's `objective` and `playerStatus`; null when neither was read */
+	timelines: Uint8Array | null;
 	matchHash: string;
 	/** server-resolved tournament the match probably belongs to; aids future linking */
 	tournamentIdHint: number | null;
@@ -863,6 +949,35 @@ interface TournamentLFGLike {
 	createdAt: Generated<number>;
 }
 
+/** A setup at a LAN tournament's venue where matches are played. */
+interface TournamentStation {
+	id: GeneratedAlways<number>;
+	tournamentId: number;
+	/** E.g. "Station 3" */
+	name: string;
+	/** Where to find it at the venue, e.g. "north corner, by the windows" */
+	locationNote: string | null;
+	/** Order of the stations, 0 first. Auto-assignment prefers the lowest free one. */
+	position: number;
+}
+
+/** A match queued on a station, a match being on at most one station. */
+interface TournamentMatchStation {
+	matchId: number;
+	/** `null` when an organizer moved the match to the Waiting lane: auto-assignment leaves it there. */
+	stationId: number | null;
+	/** Order in the station's queue, 0 first. */
+	position: number;
+	/** Put on the station by auto-assignment, not by an organizer. */
+	isAutoAssigned: Generated<DBBoolean>;
+}
+
+/** The station a match's teams were last notified of. */
+interface TournamentMatchStationNotification {
+	matchId: number;
+	stationId: number;
+}
+
 interface TournamentStaff {
 	tournamentId: number;
 	userId: number;
@@ -999,13 +1114,6 @@ interface TournamentOrganizationBannedUser {
 	expiresAt: number | null;
 }
 
-/** Indicates a user trusts another. Allows direct adding to groups/teams without invite links. */
-interface TrustRelationship {
-	trustGiverUserId: number;
-	trustReceiverUserId: number;
-	lastUsedAt: number;
-}
-
 /** Mutual friendship between two users. Invariant: userOneId < userTwoId. */
 interface Friendship {
 	id: GeneratedAlways<number>;
@@ -1099,22 +1207,28 @@ interface User {
 	customAvatarImgId: number | null;
 	/** Avatar copied from the account the user logs in with. */
 	syncedAvatarImgId: number | null;
-	discordId: string;
-	discordName: string;
+	/** `null` for placeholder players. */
+	discordId: string | null;
+	/** Name shown unless `customName` is set: the Discord display name, synced on log in, or for placeholder players the name the organizer typed. */
+	defaultName: string;
 	customName: string | null;
-	/** coalesce(customName, discordName) */
+	/** coalesce(customName, defaultName) */
 	username: ColumnType<string, never, never>;
 	/** Name the user is shown under in tournaments, set by organizers of established organizations. `null` = their `username` is used. */
 	tournamentName: string | null;
 	discordUniqueName: string | null;
-	favoriteTrophyIds: JSONColumnTypeNullable<number[]>;
-	hiddenTrophyIds: JSONColumnTypeNullable<number[]>;
 	id: GeneratedAlways<number>;
 	inGameName: string | null;
 	isArtist: Generated<DBBoolean>;
 	isVideoAdder: Generated<DBBoolean>;
 	isTournamentOrganizer: Generated<DBBoolean>;
 	isApiAccesser: Generated<DBBoolean>;
+	/** May make public map notes without being a supporter. */
+	isPublicMapNoteAdder: Generated<DBBoolean>;
+	/** Player without an account, added by a LAN tournament's organizer to a team. Belongs to that one tournament only, can't log in and is left out of searches, leaderboards and notifications until an admin merges it into the real user's account. */
+	isPlaceholder: Generated<DBBoolean>;
+	/** One of the fixed pool of placeholder players (always `isPlaceholder` too) that fill the fake teams of test tournaments. Shared by every test tournament, so it is never claimed into an account. */
+	isFakePlayer: Generated<DBBoolean>;
 	languages: JSONColumnTypeNullable<UnifiedLanguageCode[]>;
 	pronouns: JSONColumnTypeNullable<Pronouns>;
 	patronStartedAt: number | null;
@@ -1128,7 +1242,10 @@ interface User {
 	mapModePreferences: JSONColumnTypeNullable<UserMapModePreferences>;
 	weaponPool: JSONColumnTypeNullable<WeaponPoolEntry[]>;
 	plusSkippedForSeasonNth: number | null;
+	/** Avoids Splattercolor Screen by the old setting, which `noScreenNew` replaces. Both count until this is dropped, read them through `avoidsScreen()` */
 	noScreen: Generated<DBBoolean>;
+	/** Avoids Splattercolor Screen: it is banned in every match the user plays. Enabled by acknowledging what it is for, after which only staff can turn it off. Takes the name `noScreen` once that is dropped */
+	noScreenNew: Generated<DBBoolean>;
 	buildSorting: JSONColumnTypeNullable<BuildSort[]>;
 	preferences: JSONColumnTypeNullable<UserPreferences>;
 	/** Can be null because we did not always save this. */
@@ -1221,6 +1338,44 @@ interface LiveStream {
 	thumbnailUrl: string;
 }
 
+/** Overlay broadcast of one of the tournament's cast accounts (`Tournament.castAccounts`). Created on its first write or with its chat room once the cast account is set. */
+interface TournamentBroadcast {
+	id: GeneratedAlways<number>;
+	tournamentId: number;
+	platform: StreamPlatform;
+	/** Twitch login or YouTube channel id, as in the cast account */
+	account: string;
+	/** Producer state: what is on air and what is staged to go on air next */
+	state: JSONColumnType<BroadcastStoredState>;
+	/** Theme, not staged */
+	settings: JSONColumnType<BroadcastSettings>;
+	/** Chat of the tournament's organizers and streamers producing the broadcast, created once the cast account is set */
+	chatRoomId: number | null;
+	createdAt: Generated<number>;
+}
+
+/** A user's OBS setup, the same in every tournament: their OBS URL showing the tournament broadcast they last pointed it at. */
+interface UserBroadcastSetup {
+	id: GeneratedAlways<number>;
+	userId: number;
+	/** Secret of the URL, OBS has no session */
+	programKey: string;
+	/** `null` until pointed at a broadcast, or after the broadcast was deleted */
+	broadcastId: number | null;
+	/** How the OBS URL mutes the capture card off the game scene, `null` leaves its audio alone */
+	obsAudio: JSONColumnTypeNullable<BroadcastObsAudio>;
+	createdAt: Generated<number>;
+}
+
+/** The user's personal iCalendar feed of their own events. */
+interface UserCalendarFeed {
+	id: GeneratedAlways<number>;
+	userId: number;
+	/** Secret of the feed URL, calendar apps have no session */
+	token: string;
+	createdAt: Generated<number>;
+}
+
 /** Account seen streaming the tournament while it was running, used to find match VoDs afterwards. */
 interface TournamentStreamer {
 	id: GeneratedAlways<number>;
@@ -1250,6 +1405,15 @@ interface TournamentMatchVod {
 	platformVideoId: string;
 	timestampSeconds: number;
 	viewCount: number;
+	/** When to next check the video still exists and refresh its view count, `null` = never (YouTube). */
+	checkAfter: number | null;
+}
+
+interface UserDiscordToken {
+	userId: number;
+	accessToken: string;
+	refreshToken: string;
+	expiresAt: number;
 }
 
 interface BanLog {
@@ -1745,6 +1909,8 @@ export interface DB {
 	CalendarEventDate: CalendarEventDate;
 	CalendarEventResultPlayer: CalendarEventResultPlayer;
 	CalendarEventResultTeam: CalendarEventResultTeam;
+	CalendarEventVenue: CalendarEventVenue;
+	ChatCustomImage: ChatCustomImage;
 	ChatMessage: ChatMessage;
 	ChatMessageReadIndicator: ChatMessageReadIndicator;
 	ChatRoom: ChatRoom;
@@ -1763,6 +1929,8 @@ export interface DB {
 	IngestedMatch: IngestedMatch;
 	IngestedMatchLink: IngestedMatchLink;
 	PrivateUserNote: PrivateUserNote;
+	MapNote: MapNote;
+	MapNoteTab: MapNoteTab;
 	LogInLink: LogInLink;
 	LFGPost: LFGPost;
 	MapPoolMap: MapPoolMap;
@@ -1786,9 +1954,13 @@ export interface DB {
 	TeamMember: TeamMember;
 	/** VIEW over `AllTeamMember`, same as `TeamMember` but also includes rows where this is the member's secondary (i.e. non-main) team. Insert/update via `AllTeamMember`. */
 	TeamMemberWithSecondary: TeamMember;
+	TeamMemberStint: TeamMemberStint;
 	Tournament: Tournament;
 	TournamentDivisionTier: TournamentDivisionTier;
 	TournamentStaff: TournamentStaff;
+	TournamentStation: TournamentStation;
+	TournamentMatchStation: TournamentMatchStation;
+	TournamentMatchStationNotification: TournamentMatchStationNotification;
 	TournamentGroup: TournamentGroup;
 	TournamentLFGLike: TournamentLFGLike;
 	TournamentMatch: TournamentMatch;
@@ -1811,13 +1983,14 @@ export interface DB {
 	TournamentBracketProgressionOverride: TournamentBracketProgressionOverride;
 	TournamentOrganizationBannedUser: TournamentOrganizationBannedUser;
 	TournamentStreamer: TournamentStreamer;
+	TournamentBroadcast: TournamentBroadcast;
+	UserBroadcastSetup: UserBroadcastSetup;
 	TournamentMatchVod: TournamentMatchVod;
 	Trophy: Trophy;
 	TrophyOwner: TrophyOwner;
 	SpecialTrophyOwner: SpecialTrophyOwner;
 	PendingTrophy: PendingTrophy;
 	PendingTrophyApproval: PendingTrophyApproval;
-	TrustRelationship: TrustRelationship;
 	Friendship: Friendship;
 	FeedComment: FeedComment;
 	FeedEvent: FeedEvent;
@@ -1877,4 +2050,6 @@ export interface DB {
 	AvailabilityDayNote: AvailabilityDayNote;
 	TeamEvent: TeamEvent;
 	TeamEventMember: TeamEventMember;
+	UserDiscordToken: UserDiscordToken;
+	UserCalendarFeed: UserCalendarFeed;
 }

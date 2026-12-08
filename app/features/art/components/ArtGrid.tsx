@@ -29,12 +29,14 @@ import { ResponsiveMasonry } from "../../../modules/responsive-masonry/component
 import { ART_PER_PAGE } from "../art-constants";
 import { artGridSearchParams } from "../art-search-params";
 import type { ListedArt } from "../art-types";
+import * as ArtListing from "../core/ArtListing";
 import styles from "./ArtGrid.module.css";
 
 const preloadedImageUrls = new Set<string>();
 
 const SWIPE_MIN_DISTANCE_PX = 50;
 
+/** The art grid of a whole list, paginated on the client. A shared `?big=` link opens the page holding that art. */
 export function ArtGrid({
 	arts,
 	enablePreview = false,
@@ -56,7 +58,7 @@ export function ArtGrid({
 	} = usePagination({
 		items: arts,
 		pageSize: ART_PER_PAGE,
-		initialPage: pageOfArt(arts, bigArtId),
+		initialPage: ArtListing.pageOf(arts, bigArtId),
 	});
 	const isHydrated = useHydrated();
 
@@ -69,26 +71,56 @@ export function ArtGrid({
 			{bigArt ? (
 				<BigImageDialog close={() => setBigArtId(null)} art={bigArt} />
 			) : null}
+			<ArtGridPage
+				arts={itemsToDisplay}
+				enablePreview={enablePreview}
+				showUploadDate={showUploadDate}
+				onArtClick={enablePreview ? setBigArtId : undefined}
+				pagination={
+					everythingVisible
+						? null
+						: { currentPage, pagesCount, nextPage, previousPage, setPage }
+				}
+			/>
+		</>
+	);
+}
+
+/** One page of art, already sliced (by the loader, say), with `pagination` leading to the other pages. */
+export function ArtGridPage({
+	arts,
+	pagination,
+	enablePreview = false,
+	showUploadDate = false,
+	onArtClick,
+}: {
+	arts: ListedArt[];
+	/** `null` when there are no other pages */
+	pagination: React.ComponentProps<typeof Pagination> | null;
+	enablePreview?: boolean;
+	showUploadDate?: boolean;
+	onArtClick?: (artId: number) => void;
+}) {
+	const isHydrated = useHydrated();
+
+	if (!isHydrated) return null;
+
+	return (
+		<>
 			<ResponsiveMasonry>
-				{itemsToDisplay.map((art) => (
+				{arts.map((art) => (
 					<ImagePreview
 						key={art.id}
 						art={art}
 						enablePreview={enablePreview}
 						showUploadDate={showUploadDate}
-						onClick={enablePreview ? () => setBigArtId(art.id) : undefined}
+						onClick={onArtClick ? () => onArtClick(art.id) : undefined}
 					/>
 				))}
 			</ResponsiveMasonry>
-			{!everythingVisible ? (
+			{pagination ? (
 				<div className="mt-6">
-					<Pagination
-						currentPage={currentPage}
-						pagesCount={pagesCount}
-						nextPage={nextPage}
-						previousPage={previousPage}
-						setPage={setPage}
-					/>
+					<Pagination {...pagination} />
 				</div>
 			) : null}
 		</>
@@ -416,25 +448,31 @@ function ImagePreview({
 	// whole thing is not a link so we can preview the image
 	if (enablePreview) {
 		return (
-			<div>
+			<div className="min-w-0">
 				{img}
 				<div
-					className={clsx("stack horizontal justify-between", {
-						"mt-2": canUnlink,
-					})}
+					className={clsx(
+						"stack horizontal justify-between items-center",
+						canUnlink ? "mt-2" : "mt-1",
+					)}
 				>
 					<Link
 						to={userArtPage(art.author, "MADE-BY")}
-						className={clsx("stack sm horizontal text-xs items-center mt-1", {
-							invisible: !imageSettled,
-						})}
+						className={clsx(
+							"stack sm horizontal text-xs items-center min-w-0",
+							{
+								invisible: !imageSettled,
+							},
+						)}
 					>
 						<Avatar user={art.author} size="xxs" />
-						{t("art:madeBy")} {art.author.username}
+						<span className="truncate">
+							{t("art:madeBy")} {art.author.username}
+						</span>
 					</Link>
 					{uploadDateText ? (
 						<div
-							className={clsx("text-xs text-lighter", {
+							className={clsx("text-xs text-lighter whitespace-nowrap", {
 								invisible: !imageSettled,
 							})}
 						>
@@ -466,20 +504,20 @@ function ImagePreview({
 	}
 
 	return (
-		<Link to={userArtPage(art.author, "MADE-BY")}>
+		<Link to={userArtPage(art.author, "MADE-BY")} className="min-w-0">
 			{img}
-			<div className="stack horizontal justify-between">
+			<div className="stack horizontal sm justify-between items-center mt-1">
 				<div
-					className={clsx("stack sm horizontal text-xs items-center mt-1", {
+					className={clsx("stack sm horizontal text-xs items-center min-w-0", {
 						invisible: !imageSettled,
 					})}
 				>
 					<Avatar user={art.author} size="xxs" />
-					{art.author.username}
+					<span className="truncate">{art.author.username}</span>
 				</div>
 				{uploadDateText ? (
 					<div
-						className={clsx("text-xxs mt-1 text-lighter", {
+						className={clsx("text-xxs text-lighter whitespace-nowrap", {
 							invisible: !imageSettled,
 						})}
 					>
@@ -555,16 +593,6 @@ function useImageAspectRatio() {
 	};
 
 	return [aspectRatio, imageRef] as const;
-}
-
-/** Page the art is on, so that a shared `?big=` link renders the page containing it. */
-function pageOfArt(arts: ListedArt[], artId: number | null) {
-	if (typeof artId !== "number") return 1;
-
-	const index = arts.findIndex((art) => art.id === artId);
-	if (index === -1) return 1;
-
-	return Math.floor(index / ART_PER_PAGE) + 1;
 }
 
 /** Touch devices have no hover to reveal the lightbox info with, so a tap on the image toggles it instead. */

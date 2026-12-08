@@ -1,6 +1,9 @@
 .trigger {
 	display: inline-flex;
 	width: fit-content;
+	min-width: 0;
+	max-width: 100%;
+	overflow-wrap: inherit;
 	padding: 0;
 	margin: 0;
 	border: none;
@@ -85,9 +88,16 @@
 }
 
 .subtitle {
+	display: flex;
+	gap: var(--s-1);
 	max-width: 170px;
 	font-size: var(--font-xs);
 	color: var(--color-text-high);
+}
+
+.pronouns {
+	flex-shrink: 0;
+	white-space: nowrap;
 }
 
 .friendCode {

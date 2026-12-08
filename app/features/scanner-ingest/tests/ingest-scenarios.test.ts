@@ -1,6 +1,9 @@
 import * as R from "remeda";
 import { describe, expect, test } from "vitest";
+import { backdate } from "~/db/seed/core/backdate";
 import { db } from "~/db/sql";
+import { loader as tournamentMatchesLoader } from "~/features/api-public/routes/tournament.$id.matches";
+import type { GetTournamentMatchesResponse } from "~/features/api-public/schema";
 import type {
 	ScannerMatch,
 	ScannerMatchTeam,
@@ -8,6 +11,7 @@ import type {
 import * as SQMatchRepository from "~/features/sendouq-match/SQMatchRepository.server";
 import * as TournamentMatchRepository from "~/features/tournament-match/TournamentMatchRepository.server";
 import { databaseTimestampToJavascriptTimestamp } from "~/utils/dates";
+import { wrappedLoader } from "~/utils/Test";
 import { linkStoredMatches } from "../core/relink.server";
 import {
 	ALPHA_NAMES,
@@ -24,12 +28,19 @@ import {
 	minutesAgo,
 	qMatchPage,
 	renamed,
+	type ScannableGame,
 	scannedGame,
 	sendouqWorld,
 	tournamentMatchPage,
 	tournamentWorld,
 	WEAPONS,
 } from "./harness";
+
+const HOUR_MS = 60 * 60 * 1000;
+
+const tournamentMatchesApiLoader = wrappedLoader<Response>({
+	loader: tournamentMatchesLoader,
+});
 
 describe("gating & request filtering", () => {
 	test("G2 other lobbies: anarchy and casual matches are skipped entirely", async () => {
@@ -187,6 +198,67 @@ describe("SendouQ flow", () => {
 				userId: w.povUser.id,
 				weaponSplId: WEAPONS[0],
 			},
+		]);
+	});
+
+	test("Q16 timelines: stored compressed apart from the JSON, shown on the match page", async () => {
+		const w = await sendouqWorld();
+		await w.conclude();
+		const special: [boolean, boolean, boolean, boolean] = [
+			true,
+			false,
+			false,
+			false,
+		];
+		const none: [boolean, boolean, boolean, boolean] = [
+			false,
+			false,
+			false,
+			false,
+		];
+
+		await ingest(w.povUser, [
+			w.scanned(w.maps[0]!, {
+				objective: {
+					mode: "SZ",
+					samples: [
+						{
+							t: 100,
+							time: 290,
+							score: [100, 90],
+							penalty: [null, null],
+							control: 0,
+						},
+					],
+				},
+				playerStatus: {
+					samples: [
+						{ t: 100, time: 290, special: [special, none], dead: [none, none] },
+					],
+				},
+			}),
+		]);
+
+		const [raw] = await db.selectFrom("IngestedMatch").selectAll().execute();
+		expect(raw!.data).not.toHaveProperty("objective");
+		expect(raw!.data).not.toHaveProperty("playerStatus");
+		expect(raw!.timelines).not.toBeNull();
+		const scoreboard = (await qMatchPage(w.match.id)).ingestedScoreboards[0]!;
+		expect(scoreboard.data.objective).toEqual({
+			mode: "SZ",
+			samples: [
+				{
+					t: 0,
+					time: 290,
+					score: [100, 90],
+					penalty: [null, null],
+					control: 0,
+				},
+			],
+		});
+		expect(scoreboard.data.playerStatus!.samples[0]!.special).toEqual([
+			special,
+			none,
 		]);
 	});
 
@@ -851,7 +923,145 @@ describe("tournament flow", () => {
 		expect(res.linkedGamesCount).toBe(1);
 		expect(await fetchIngestedMatches()).toHaveLength(1);
 	});
+
+	test("T11 replay codes: shown on the match page and in the public API until they expire", async () => {
+		const w = await tournamentWorld();
+		const finalMatch = w.matchesOfTeam(w.championTeamId).at(-1)!;
+		const [game1] = await w.games(finalMatch.id);
+		const replayCode = "RPUJ-64TX-BB8V-S34F";
+
+		await ingest(w.povUser, [w.scanned(game1!, { replayCode })]);
+
+		const page = await tournamentMatchPage(w.tournamentId, finalMatch.id);
+		expect(
+			page.ingestedScoreboards[0]!.data.replays?.map((replay) => replay.code),
+		).toEqual([replayCode]);
+		expect(await apiPlayedMapReplays(w.tournamentId, finalMatch.id)).toEqual([
+			[{ userId: w.povUser.id, replayCode }],
+			[],
+		]);
+
+		const [stored] = await fetchIngestedMatches();
+		await backdate("IngestedMatch", stored!.id, { createdAt: daysAgo(31) });
+
+		const expiredPage = await tournamentMatchPage(
+			w.tournamentId,
+			finalMatch.id,
+		);
+		expect(expiredPage.ingestedScoreboards[0]!.data.replays).toBeUndefined();
+		expect(await apiPlayedMapReplays(w.tournamentId, finalMatch.id)).toEqual([
+			[],
+			[],
+		]);
+	});
+
+	test("T12 replay codes from both sides' POVs: the public API lists each with its player, earliest scanned first", async () => {
+		const w = await tournamentWorld();
+		const finalMatch = w.matchesOfTeam(w.championTeamId).at(-1)!;
+		const [game1] = await w.games(finalMatch.id);
+		const loserPovUser = {
+			id: w.teams.find((team) => team.id === finalMatch.loserTeamId)!
+				.memberUserIds[0]!,
+		};
+		const winnerReplayCode = "RPUJ-64TX-BB8V-S34F";
+		const loserReplayCode = "RZYX-WVUT-SRQP-ONML";
+
+		await ingest(w.povUser, [
+			w.scanned(game1!, { replayCode: winnerReplayCode }),
+		]);
+		await ingest(loserPovUser, [
+			w.scanned(game1!, { seenFrom: "loser", replayCode: loserReplayCode }),
+		]);
+
+		const [game1Replays] = await apiPlayedMapReplays(
+			w.tournamentId,
+			finalMatch.id,
+		);
+		expect(game1Replays).toEqual([
+			{ userId: w.povUser.id, replayCode: winnerReplayCode },
+			{ userId: loserPovUser.id, replayCode: loserReplayCode },
+		]);
+	});
+
+	test("T13 replays browsed later from a console an hour behind: each links once a second read of the capture agrees", async () => {
+		const w = await tournamentWorld();
+		const [set1] = w.matchesOfTeam(w.championTeamId);
+		const [game1, game2] = await w.games(set1!.id);
+		const browsedAt = Math.floor(Date.now() / 1000);
+		const browsed = (game: ScannableGame, replayCode: string) =>
+			w.scanned(game, {
+				playedAt: game.playedAt! - HOUR_MS,
+				startsAt: browsedAt,
+				endsAt: browsedAt,
+				replayCode,
+			});
+		const read1 = browsed(game1!, "RPUJ-64TX-BB8V-S34F");
+		const read2 = browsed(game2!, "RZYX-WVUT-SRQP-ONML");
+
+		const alone = await ingest(w.povUser, [read1]);
+		expect(alone.linkedMatches).toEqual([]);
+
+		const link = {
+			type: "tournament",
+			tournamentId: w.tournamentId,
+			matchId: set1!.id,
+		};
+		const second = await ingest(w.povUser, [read2]);
+		expect(second.linkedMatches).toEqual([{ matchIndex: 0, link }]);
+		const resent = await ingest(w.povUser, [read1]);
+		expect(resent.linkedMatches).toEqual([{ matchIndex: 0, link }]);
+
+		const page = await tournamentMatchPage(w.tournamentId, set1!.id);
+		expect(
+			page.ingestedScoreboards.map((sb) => [
+				sb.mapIndex,
+				sb.data.replays?.map((replay) => replay.code),
+			]),
+		).toEqual([
+			[0, ["RPUJ-64TX-BB8V-S34F"]],
+			[1, ["RZYX-WVUT-SRQP-ONML"]],
+		]);
+		expect(
+			(await fetchIngestedMatches()).map((stored) => stored.data.playedAt),
+		).toEqual([read1.playedAt, read2.playedAt]);
+	});
+
+	test("T14 a teammate's browsed read with the same console offset doesn't count toward the sender's", async () => {
+		const w = await tournamentWorld();
+		const [set1] = w.matchesOfTeam(w.championTeamId);
+		const [game1, game2] = await w.games(set1!.id);
+		const teammate = {
+			id: w.teams.find((team) => team.id === w.championTeamId)!
+				.memberUserIds[1]!,
+		};
+		const browsedAt = Math.floor(Date.now() / 1000);
+		const browsed = (game: ScannableGame) =>
+			w.scanned(game, {
+				playedAt: game.playedAt! - HOUR_MS,
+				startsAt: browsedAt,
+				endsAt: browsedAt,
+			});
+
+		await ingest(teammate, [browsed(game2!)]);
+		const res = await ingest(w.povUser, [browsed(game1!)]);
+
+		expect(res.linkedMatches).toEqual([]);
+	});
 });
+
+async function apiPlayedMapReplays(
+	tournamentId: number,
+	tournamentMatchId: number,
+) {
+	const response = await tournamentMatchesApiLoader({
+		params: { id: String(tournamentId) },
+	});
+	const matches = (await response.json()) as GetTournamentMatchesResponse;
+
+	return matches
+		.find((match) => match.id === tournamentMatchId)!
+		.playedMaps.map((playedMap) => playedMap.replays);
+}
 
 function minimapTeam(team: ScannerMatchTeam): ScannerMatchTeam {
 	return {
@@ -954,13 +1164,13 @@ describe("abuse limits", () => {
 		const user = await createUser();
 		const request = (requestIndex: number) =>
 			R.range(0, 32).map((i) => maxSizeScan(requestIndex * 32 + i));
-		await ingest(user, request(0));
-		await ingest(user, request(1));
-		await ingest(user, request(2));
+		for (const requestIndex of R.range(0, 4)) {
+			await ingest(user, request(requestIndex));
+		}
 
-		await expect(ingest(user, request(3))).rejects.toThrow("429");
-		expect(await fetchIngestedMatches()).toHaveLength(96);
-	});
+		await expect(ingest(user, request(4))).rejects.toThrow("429");
+		expect(await fetchIngestedMatches()).toHaveLength(128);
+	}, 30_000);
 });
 
 async function ingestDecidingGame({

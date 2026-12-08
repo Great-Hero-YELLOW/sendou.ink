@@ -45,6 +45,20 @@ export const action = defineAction(
 
 				await ScrimPostRepository.cancelScrim(id, body.reason);
 
+				const relistedPostId =
+					Scrim.sideOfUser(post, user.id) === "BRAVO"
+						? await ScrimPostRepository.relist(id)
+						: null;
+				if (relistedPostId !== null) {
+					notify({
+						userIds: post.users.map((m) => m.id),
+						notification: {
+							type: "SCRIM_RELISTED",
+							meta: { id: relistedPostId },
+						},
+					});
+				}
+
 				if (post.chatRoomId) {
 					ChatSystemMessage.notifyRoomsChangedByRoomIds([post.chatRoomId]);
 				}
@@ -95,6 +109,7 @@ export const action = defineAction(
 			}
 			case "SUBMIT_MAP_LIST": {
 				const { viewerSide } = await loadMapByMapContext({ post, user });
+				errorToastIfFalsy(viewerSide, "Not a participant of this scrim");
 
 				if (body.source === "FROM_POST") {
 					errorToastIfFalsy(
@@ -132,6 +147,7 @@ export const action = defineAction(
 			}
 			case "REMOVE_MAP_LIST": {
 				const { viewerSide } = await loadMapByMapContext({ post, user });
+				errorToastIfFalsy(viewerSide, "Not a participant of this scrim");
 
 				await ScrimMapListRepository.deleteMapList(post.id, viewerSide);
 
@@ -234,7 +250,7 @@ async function loadMapByMapContext({
 		errorToast("Tracking is locked");
 	}
 
-	return { viewerSide: viewerSide!, maps, mapLists };
+	return { viewerSide, maps, mapLists };
 }
 
 function broadcastRevalidate(

@@ -33,8 +33,8 @@ import {
 import {
 	baseVisibilityField,
 	notFoundVisibilityField,
-	visibilityIssues,
 } from "../associations/associations-schemas";
+import * as Visibility from "../associations/core/Visibility";
 import { LUTI_DIVS, SCRIM } from "./scrims-constants";
 
 const deletePostSchema = v.object({
@@ -265,8 +265,6 @@ export const scrimIdActionSchema = v.union([
 	pickMapFormSchema,
 ]);
 
-const MAX_SCRIM_POST_TEXT_LENGTH = 500;
-
 export const scrimRequestFormSchema = v.object({
 	_action: stringConstant("NEW_REQUEST"),
 	scrimPostId: idConstant(),
@@ -304,7 +302,7 @@ export const scrimsNewFormSchema = v.pipe(
 		at: datetime({
 			label: "labels.start",
 			bottomText: "bottomTexts.scrimStart",
-			min: () => sub(new Date(), { days: 1 }),
+			min: () => sub(new Date(), { hours: SCRIM.LISTED_HOURS_AFTER_START }),
 			max: () => add(new Date(), { days: 15 }),
 			minMessage: "errors.dateInPast",
 			maxMessage: "errors.dateTooFarInFuture",
@@ -320,7 +318,7 @@ export const scrimsNewFormSchema = v.pipe(
 		from: customField({ initialValue: null }, fromSchema),
 		postText: textAreaOptional({
 			label: "labels.text",
-			maxLength: MAX_SCRIM_POST_TEXT_LENGTH,
+			maxLength: SCRIM.POST_TEXT_MAX_LENGTH,
 		}),
 		managedByAnyone: toggle({
 			label: "labels.scrimManagedByAnyone",
@@ -349,7 +347,7 @@ export const scrimsNewFormSchema = v.pipe(
 			});
 		}
 
-		for (const issue of visibilityIssues(post, { startsAt: post.at })) {
+		for (const issue of Visibility.formIssues(post, { startsAt: post.at })) {
 			ctx.addIssue(issue);
 		}
 	}),

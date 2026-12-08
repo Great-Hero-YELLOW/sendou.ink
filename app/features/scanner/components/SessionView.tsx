@@ -13,6 +13,7 @@
 import { ChevronDown, ChevronUp, Eye, EyeOff, Minus } from "lucide-react";
 import type * as React from "react";
 import { Fragment, useState } from "react";
+import * as R from "remeda";
 import { SendouButton } from "~/components/elements/Button";
 import {
 	SendouTab,
@@ -23,7 +24,6 @@ import {
 import { ModeImage } from "~/components/Image";
 import { MAP_START_EVENT_TYPE } from "../core/detectors/map-start";
 import type { XRankPositionData } from "../core/detectors/x-rank/position";
-import type { IngestSkipReason } from "../core/match-builder";
 import {
 	type BuiltMatch,
 	ingestSkipReasons,
@@ -40,7 +40,12 @@ import { ClipStrip } from "./ClipStrip";
 import { MatchCard } from "./MatchCard";
 import styles from "./SessionView.module.css";
 import { aggregateSendStatus } from "./sendou-ingest";
-import type { GetFrame, ScanEvent, SessionKind } from "./session-data";
+import type {
+	GetFrame,
+	GetScanLog,
+	ScanEvent,
+	SessionKind,
+} from "./session-data";
 import { uploadStateOf } from "./UploadStatus";
 
 const NO_KEYS: ReadonlySet<React.Key> = new Set();
@@ -58,12 +63,10 @@ const LOBBY_GROUP_LABELS: Record<LobbyGroup, string> = {
 export interface SessionInfo {
 	/** chronological */
 	built: BuiltMatch<ScanEvent>[];
-	summary: SessionSummary;
 	/** `8 games · 5–3 · K/D 1.4 · 3 clips` */
 	summaryLine: string;
 	/** aligned with `built` */
 	clipsByMatch: ScannerClip[][];
-	skipReasons: Map<BuiltMatch<ScanEvent>, IngestSkipReason>;
 }
 
 export function SessionView({
@@ -76,6 +79,7 @@ export function SessionView({
 	running,
 	header,
 	getFrame,
+	getScanLog,
 	canUpload,
 	onUpload,
 	emptyText,
@@ -99,6 +103,8 @@ export function SessionView({
 	running: boolean;
 	header: (info: SessionInfo) => React.ReactNode;
 	getFrame: (event: ScanEvent) => GetFrame | undefined;
+	/** the log of the scan the events came from, put into each game's Game data; absent where scans keep none (live) */
+	getScanLog?: GetScanLog;
 	/** logged in: Retry/Upload buttons show */
 	canUpload?: boolean;
 	/** absent for sessions whose matches never upload (VoD scans): the cards show no upload state */
@@ -117,13 +123,10 @@ export function SessionView({
 	const clipsByMatch = built.map((b, index) =>
 		clipsOf(b.match, built[index + 1]?.match, clips),
 	);
-	const summary = sessionSummary(built);
 	const info: SessionInfo = {
 		built,
-		summary,
-		summaryLine: summaryLine(summary, clips.length),
+		summaryLine: summaryLine(sessionSummary(built), clips.length),
 		clipsByMatch,
-		skipReasons,
 	};
 	const justFormedKeys = useJustFormedKeys(built.map(keyOf));
 	// the game being played is the only one still gathering events; a newer
@@ -178,6 +181,7 @@ export function SessionView({
 				coachHref={coachHref?.(b) ?? null}
 				onPlayClip={setPlaying}
 				getFrame={getFrame}
+				getScanLog={getScanLog}
 			/>
 		);
 	};
@@ -304,7 +308,7 @@ function XSetDivider({ cards }: { cards: XBattleCards }) {
 						Set {wins > losses ? "won" : "lost"} {wins}–{losses}
 					</span>
 				) : null}
-				{result?.power != null ? (
+				{R.isNonNullish(result?.power) ? (
 					<span>
 						X Power {result.power.toFixed(1)}
 						{result.powerChange !== null ? (

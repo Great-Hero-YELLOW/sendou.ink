@@ -66,6 +66,20 @@ export const GATE_TIMER_MAX_MEAN = 40;
 export const GATE_TIMER_MIN_MAX_BRIGHTNESS = 200;
 
 /**
+ * Overtime swaps the M:SS for an orange-to-yellow "Overtime!", wider than the
+ * digits, in a box the holding team's ink fills partly or wholly, so none of
+ * the dark probes is left. Warm = red at least `OVERTIME_WARM_MIN_RED` and
+ * that much over blue, green at most `OVERTIME_WARM_MAX_GREEN`: of
+ * `TIMER_DIGIT_ROI` the text alone is 0.13-0.19 warm (dark and purple fills,
+ * the text pulsing paler), gold and orange fills 0.52-0.63 (SWS and IPL
+ * casts), while the last minute's pale yellow M:SS stays under 0.02.
+ */
+export const OVERTIME_WARM_MIN_RED = 170;
+export const OVERTIME_WARM_MIN_RED_OVER_BLUE = 100;
+export const OVERTIME_WARM_MAX_GREEN = 200;
+export const OVERTIME_WARM_MIN_FRACTION = 0.08;
+
+/**
  * The timer's colon sits at one x whatever the digits: two bright dots with
  * dark between. With no counter under the timer (Turf War) it is what tells
  * the box from a dark lookalike pill (a minimap player card). Attested dots
@@ -105,8 +119,15 @@ export const SCORE_EXTEND_MIN_CONF = 0.6;
 
 /** Penalty pill: white digits on the translucent dark fill (~100 gray). */
 export const PENALTY_BIN_THRESHOLD = 170;
+/**
+ * Pill presence probes only spare the digit read: with no probe filter at all
+ * every fixture reads the same penalties (2026-11-16), so the cut can sit far
+ * out on the no-pill side. Uncovered pill probes read means 30-101 and std up
+ * to 29.8 (an overtime dark fill), where a 30 cut used to sit; a nameplate
+ * badge over one end reads std 44 and leaves the other probe to carry it.
+ */
 export const PENALTY_PROBE_MAX_MEAN = 165;
-export const PENALTY_PROBE_MAX_STD = 30;
+export const PENALTY_PROBE_MAX_STD = 40;
 
 /**
  * A spectated player's in-world nameplate badge can cover one rounded end (SWS26
@@ -216,14 +237,24 @@ export const STATUS_TEAM_HUE_ROIS: readonly [Roi, Roi] = [
 	{ x: 1050, y: 45, w: 370, h: 41 },
 ];
 
+/** Reported team hue: refined over the ink this close to the modal bin's center, from at least this many samples. */
+export const STATUS_TEAM_HUE_REFINE_DIST = 15;
+export const STATUS_TEAM_HUE_MIN_SAMPLES = 200;
+
 /**
  * Slot state off the apex fractions. Over every fixture slot: alive apexes
  * read ink >=0.43 vs <=0.19 otherwise; ready read pale >=0.6 at grey <=0.14,
  * splats grey >=0.18 at pale <=0.38 (a blown-out backdrop through the plate).
+ * Each threshold is where its evidence is a toss-up; a softness is how far
+ * past it a fraction has to go to count e times as much for one side (alive
+ * and ready fixtures sit 3 or more softnesses past theirs).
  */
 export const STATUS_ALIVE_MIN_INK = 0.3;
 export const STATUS_READY_MIN_PALE = 0.45;
 export const STATUS_READY_MAX_GREY = 0.2;
+export const STATUS_INK_SOFTNESS = 0.04;
+export const STATUS_PALE_SOFTNESS = 0.04;
+export const STATUS_GREY_SOFTNESS = 0.02;
 
 /**
  * A wash pales the whole icon, while a weapon render pale over the apex
@@ -240,6 +271,7 @@ export const STATUS_WASH_BODY_SIDE = {
 	outer: 34,
 };
 export const STATUS_WASH_MAX_BODY_INK = 0.5;
+export const STATUS_WASH_BODY_INK_SOFTNESS = 0.08;
 
 /**
  * Vacant seat (no player in a 1v1 lobby, or a disconnect): the body (reference
@@ -297,11 +329,17 @@ export const STRIP_WEAPON_BADGE_CORNER = {
 export const STRIP_WEAPON_SEARCH = { x: 16, y: 1 };
 
 /**
- * Top two candidates this close are told apart by the parts only one of them
- * draws (strip-weapons.ts differenceScore): a kit's badge or a scope is too
- * small a share of the icon to rank siblings in the full score.
+ * The top two candidates swap when the parts only one of them draws
+ * (strip-weapons.ts differenceScore) favor the runner-up by this many times
+ * the full score's gap: a kit's badge or a scope is too small a share of the
+ * icon to rank siblings in the full score. Measured 2026-11-16 on the fixtures
+ * and four VoD slices (1,700 slot reads labelled by the game's results
+ * screen): the runner-up was right at 18.6 (Z+F Splatterscope,
+ * bluechara-pov-dome-orange-backdrop), the leader at up to 5 (an E-liter 4K
+ * whose scope part favored the Scope on 51 of 120 reads) and once at 55
+ * (unrelated icons, no ratio tells that one).
  */
-export const STRIP_WEAPON_TIE_MARGIN = 0.03;
+export const STRIP_DIFFERENCE_LEAD_RATIO = 10;
 
 /** A half-resolution pass over every weapon shortlists this many for the full-resolution pass. */
 export const STRIP_WEAPON_SHORTLIST = 12;
@@ -334,6 +372,53 @@ export const STATUS_DPAD_PROBES_EVEN: readonly Roi[] = [
 export const STATUS_WHITE_MIN_VALUE = 215;
 export const STATUS_WHITE_MAX_SPREAD = 40;
 export const STATUS_CAST_MIN_DPAD_WHITE = 0.25;
+
+/**
+ * Spectated player (player-status.ts readSpectated): the spectator HUD marks
+ * whose camera is on with a small triangle under that player's icon, apex up,
+ * a white outline around a fill of the team's ink. Only the left strip draws
+ * it, as the specced player's team is always the left plate. At pitch p it
+ * scales by p / STATUS_REFERENCE_PITCH about STATUS_ICON_CENTER_Y like the
+ * icon, its outline's apex and base this far below that center (reference
+ * px), centered under the icon. Measured on the SWS26 REWOUND and Switzerland
+ * #62 VoDs at pitches 75-102.
+ */
+export const STATUS_SPECTATED_APEX_DY = 62;
+export const STATUS_SPECTATED_BASE_DY = 81;
+export const STATUS_SPECTATED_HALF_BASE = 19.5;
+
+/**
+ * The triangle bobs up and down (~7px over a ~0.6s cycle) about its rest
+ * height, searched at these offsets (px), and at these scales: the strip fit's
+ * pitch can be off, and the triangle follows the real one.
+ */
+export const STATUS_SPECTATED_SEARCH_UP = 8;
+export const STATUS_SPECTATED_SEARCH_DOWN = 6;
+export const STATUS_SPECTATED_SCALES = [0.84, 0.92, 1, 1.08, 1.16];
+
+/** Band every searched triangle falls within. */
+export const STATUS_SPECTATED_BAND: Roi = { x: 440, y: 106, w: 480, h: 72 };
+
+/**
+ * Outline pixels are white (bright, spread under this share of the value);
+ * fill pixels are team ink within this hue distance of the side's (blended
+ * over the scene, so less saturated than the icons).
+ */
+export const STATUS_SPECTATED_WHITE_MIN_VALUE = 200;
+export const STATUS_SPECTATED_WHITE_MAX_SPREAD = 0.35;
+export const STATUS_SPECTATED_INK_MIN_VALUE = 80;
+export const STATUS_SPECTATED_INK_MIN_SATURATION = 0.3;
+export const STATUS_SPECTATED_INK_MAX_HUE_DIST = 30;
+
+/**
+ * A slot's best triangle at or above this score is the spectated one; without
+ * the badges proving a cast, at or above the stricter one. Real triangles
+ * score >=0.5 bar a few on a backdrop of their own ink (SWS26 VoDs); outside
+ * casts a TC/RM track's ink dots and checkpoint marker on a pale backdrop
+ * reach 0.47, inside them the plate- and badge-free backdrop 0.38.
+ */
+export const STATUS_SPECTATED_MIN_SCORE = 0.45;
+export const STATUS_SPECTATED_UNPROVEN_MIN_SCORE = 0.6;
 
 // Tower Control / Rainmaker track overlay (track.ts): a dotted track under the
 // icon strip, end to end x514..1405 at y155 in both modes, with the objective's
@@ -437,8 +522,12 @@ export const TRACK_PLATE_DIGIT_ROI: Roi = { x: 460, y: 214, w: 1000, h: 48 };
 export const TRACK_PLATE_TEXT_HEIGHTS = [33, 36] as const;
 export const TRACK_PLATE_BIN_THRESHOLD = 190;
 export const TRACK_PLATE_DIGIT_MIN_CONF = 0.75;
+/** Weaker digits still hold their place in a run (which then goes unread), so a blurred '2' of 22 leaves no confident '2'. */
+export const TRACK_PLATE_DIGIT_MIN_CANDIDATE = 0.5;
 /** Plate ink sampled beside a digit run: this far out and this tall. */
 export const TRACK_PLATE_INK_PAD_X = 10;
+/** Share of those pixels in ink: plates 0.59+, white streaks in the scene read as digits 0.17 at most. */
+export const TRACK_PLATE_MIN_INK_SHARE = 0.4;
 /**
  * A plate sits on the half its team pushes into; the tip can reach just past
  * the center when a side's record is still ~100.

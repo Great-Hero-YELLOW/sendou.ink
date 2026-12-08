@@ -1,4 +1,4 @@
-import type { ExpressionBuilder, NotNull, SqlBool } from "kysely";
+import type { ExpressionBuilder, NotNull, Transaction } from "kysely";
 import { sql } from "kysely";
 import * as R from "remeda";
 import { db } from "~/db/sql";
@@ -25,12 +25,15 @@ import {
 } from "~/utils/dates";
 import { invariant } from "~/utils/invariant";
 import {
+	avoidsScreen,
 	commonUserSelect,
 	concatUserSubmittedImagePrefix,
 	containsIgnoringCase,
 	equalsIgnoringCase,
+	isStartingDivisionTier,
 	jsonArrayFrom,
 	jsonObjectFrom,
+	RESULT_TIER,
 	supporterCustomTheme,
 	tournamentLogoOrNull,
 	userByIdentifierQuery,
@@ -41,7 +44,9 @@ import { bskyUrl, twitchUrl, youtubeUrl } from "~/utils/urls";
 import {
 	DEFAULT_WIDGETS,
 	findWidgetById,
+	trophySettingsWithReplacedIds,
 	widgetsAvailableTo,
+	withTrophyWidget,
 } from "./core/widgets/portfolio";
 import { WIDGET_LOADERS } from "./core/widgets/portfolio-loaders.server";
 import type { LoadedWidget } from "./core/widgets/types";
@@ -54,7 +59,7 @@ export function findIdByIdentifier(identifier: string) {
 /** Identity of the user a `/u/:identifier` page is about, incl. what their canonical page URL needs. */
 export function findPageUserByIdentifier(identifier: string) {
 	return userByIdentifierQuery(identifier)
-		.select("User.customUrl")
+		.select(["User.customUrl", "User.isPlaceholder"])
 		.executeTakeFirst();
 }
 
@@ -73,7 +78,35 @@ export async function findCountriesByUserIds(userIds: number[]) {
 	return new Map(rows.map((row) => [row.id, row.country]));
 }
 
-/** Discord ids of the given users keyed by user id. Not for public responses. */
+/** A placeholder player (`User.isPlaceholder`), `undefined` for real users. */
+export function findPlaceholderById(id: number) {
+	return db
+		.selectFrom("User")
+		.select(["User.id", "User.username", "User.inGameName"])
+		.where("User.id", "=", id)
+		.where("User.isPlaceholder", "=", 1)
+		.executeTakeFirst();
+}
+
+/** The given user ids minus placeholder players, who can't receive anything as they can't log in. */
+export async function filterOutPlaceholders(userIds: number[]) {
+	if (userIds.length === 0) return [];
+
+	const placeholderIds = new Set(
+		(
+			await db
+				.selectFrom("User")
+				.select("User.id")
+				.where("User.id", "in", userIds)
+				.where("User.isPlaceholder", "=", 1)
+				.execute()
+		).map((row) => row.id),
+	);
+
+	return userIds.filter((userId) => !placeholderIds.has(userId));
+}
+
+/** Discord ids of the given users keyed by user id, placeholder players left out. Not for public responses. */
 export async function findDiscordIdsByUserIds(userIds: number[]) {
 	if (userIds.length === 0) return new Map<number, string>();
 
@@ -81,6 +114,8 @@ export async function findDiscordIdsByUserIds(userIds: number[]) {
 		.selectFrom("User")
 		.select(["User.id", "User.discordId"])
 		.where("User.id", "in", userIds)
+		.where("User.discordId", "is not", null)
+		.$narrowType<{ discordId: NotNull }>()
 		.execute();
 
 	return new Map(rows.map((row) => [row.id, row.discordId]));
@@ -135,6 +170,8 @@ export function findLayoutDataById(userId: number, loggedInUserId?: number) {
 			"User.pronouns",
 			"User.country",
 			"User.inGameName",
+			"User.isPlaceholder",
+			"User.isFakePlayer",
 			"PlusTier.tier as plusTier",
 			"User.commissionText",
 			"User.commissionsOpen",
@@ -205,24 +242,15 @@ export function findLayoutDataById(userId: number, loggedInUserId?: number) {
 		.executeTakeFirst();
 }
 
-export async function findProfileByUserId(userId: number) {
-	const row = await db
+/** The fields the edit-profile form prefills. */
+export function findEditableProfileById(userId: number) {
+	return db
 		.selectFrom("User")
 		.where("User.id", "=", userId)
-		.leftJoin("PlusTier", "PlusTier.userId", "User.id")
 		.select(({ eb }) => [
-			"User.twitch",
-			"User.youtubeId",
-			"User.bsky",
 			"User.country",
 			"User.inGameName",
 			"User.customName",
-			"User.discordName",
-			"User.discordUniqueName",
-			"User.favoriteTrophyIds",
-			"User.hiddenTrophyIds",
-			"User.patronTier",
-			"PlusTier.tier as plusTier",
 			"User.pronouns",
 			"User.customAvatarImgId",
 			concatUserSubmittedImagePrefix(
@@ -232,61 +260,83 @@ export async function findProfileByUserId(userId: number) {
 					.whereRef("UserSubmittedImage.id", "=", "User.customAvatarImgId")
 					.$asScalar(),
 			).as("customAvatarUrl"),
-			jsonArrayFrom(
-				eb
-					.selectFrom("TeamMemberWithSecondary")
-					.innerJoin("Team", "Team.id", "TeamMemberWithSecondary.teamId")
-					.leftJoin(
-						"UserSubmittedImage",
-						"UserSubmittedImage.id",
-						"Team.avatarImgId",
-					)
-					.select((teamEb) => [
-						"Team.name",
-						"Team.customUrl",
-						"Team.id",
-						"TeamMemberWithSecondary.isMainTeam",
-						"TeamMemberWithSecondary.role as userTeamRole",
-						"TeamMemberWithSecondary.customRole as userTeamCustomRole",
-						concatUserSubmittedImagePrefix(
-							teamEb.ref("UserSubmittedImage.url"),
-						).as("avatarUrl"),
-					])
-					.whereRef("TeamMemberWithSecondary.userId", "=", "User.id"),
-			).as("teams"),
 		])
 		.executeTakeFirst();
-
-	if (!row) {
-		return null;
-	}
-
-	return {
-		...row,
-		team: row.teams.find((t) => t.isMainTeam),
-		secondaryTeams: row.teams.filter((t) => !t.isMainTeam),
-		teams: undefined,
-	};
 }
 
 export async function upsertWidgets(
 	userId: number,
 	widgets: Array<Tables["UserWidget"]["widget"]>,
 ) {
-	return db.transaction().execute(async (trx) => {
-		await trx.deleteFrom("UserWidget").where("userId", "=", userId).execute();
+	return db
+		.transaction()
+		.execute((trx) => replaceWidgets(trx, userId, widgets));
+}
+
+/**
+ * Adds the trophy widget to the saved layouts of the given users where it fits (see {@link withTrophyWidget}).
+ * Users on the default layout have nothing saved and are left alone, the default already has it.
+ */
+export async function addTrophyWidgetIfRoom(
+	userIds: number[],
+	trx: Transaction<DB>,
+) {
+	if (userIds.length === 0) return;
+
+	const rows = await trx
+		.selectFrom("UserWidget")
+		.innerJoin("User", "User.id", "UserWidget.userId")
+		.select(["UserWidget.userId", "UserWidget.widget", "User.patronTier"])
+		.where("UserWidget.userId", "in", userIds)
+		.orderBy("UserWidget.userId", "asc")
+		.orderBy("UserWidget.index", "asc")
+		.execute();
+
+	for (const userRows of Object.values(R.groupBy(rows, (row) => row.userId))) {
+		const { userId, patronTier } = userRows[0];
+		const widgets = withTrophyWidget(
+			userRows.map((row) => row.widget),
+			isSupporter({ patronTier }),
+		);
+		if (!widgets) continue;
+
+		await replaceWidgets(trx, userId, widgets);
+	}
+}
+
+/**
+ * Swaps trophy ids in the favorite and hidden trophies of the given users' trophy widgets
+ * (see {@link trophySettingsWithReplacedIds}), e.g. when an X Power trophy moves to another milestone.
+ */
+export async function replaceTrophyWidgetTrophyIds(
+	replacementsByUserId: ReadonlyMap<number, ReadonlyMap<number, number>>,
+	trx: Transaction<DB>,
+) {
+	if (replacementsByUserId.size === 0) return;
+
+	const rows = await trx
+		.selectFrom("UserWidget")
+		.select(["UserWidget.userId", "UserWidget.index", "UserWidget.widget"])
+		.where("UserWidget.userId", "in", [...replacementsByUserId.keys()])
+		.where(sql<string>`"UserWidget"."widget" ->> '$.id'`, "=", "trophies-owned")
+		.execute();
+
+	for (const { userId, index, widget } of rows) {
+		if (widget.id !== "trophies-owned") continue;
+
+		const settings = trophySettingsWithReplacedIds(
+			widget.settings,
+			replacementsByUserId.get(userId)!,
+		);
+		if (!settings) continue;
 
 		await trx
-			.insertInto("UserWidget")
-			.values(
-				widgets.map((widget, index) => ({
-					userId,
-					index,
-					widget: JSON.stringify(widget),
-				})),
-			)
+			.updateTable("UserWidget")
+			.set({ widget: JSON.stringify({ ...widget, settings }) })
+			.where("userId", "=", userId)
+			.where("index", "=", index)
 			.execute();
-	});
+	}
 }
 
 export async function findStoredWidgetsByUserId(
@@ -366,11 +416,13 @@ export async function findUsernameById(id: number) {
 	return user?.username ?? null;
 }
 
+/** Placeholder players are left out: they can't log in or be added anywhere outside their own tournament. */
 export async function findLeanById(id: number) {
 	const user = await db
 		.selectFrom("User")
 		.leftJoin("PlusTier", "PlusTier.userId", "User.id")
 		.where("User.id", "=", id)
+		.where("User.isPlaceholder", "=", 0)
 		.select(({ eb }) => [
 			...commonUserSelect(eb),
 			"User.discordId",
@@ -380,6 +432,7 @@ export async function findLeanById(id: number) {
 			"User.isVideoAdder",
 			"User.isTournamentOrganizer",
 			"User.isApiAccesser",
+			"User.isPublicMapNoteAdder",
 			"User.patronTier",
 			"User.languages",
 			"User.inGameName",
@@ -411,6 +464,7 @@ export async function findLeanById(id: number) {
 					.where("TeamMember.userId", "=", id),
 			).as("team"),
 		])
+		.$narrowType<{ discordId: NotNull }>()
 		.executeTakeFirst();
 
 	if (!user) return;
@@ -421,6 +475,7 @@ export async function findLeanById(id: number) {
 			"isVideoAdder",
 			"isTournamentOrganizer",
 			"isApiAccesser",
+			"isPublicMapNoteAdder",
 		]),
 		roles: userRoles(user),
 	};
@@ -462,7 +517,8 @@ export function findModInfoById(id: number) {
 						...commonUserSelect(banLogEb),
 					])
 					.where("BanLog.userId", "=", id)
-					.orderBy("BanLog.createdAt", "desc"),
+					.orderBy("BanLog.createdAt", "desc")
+					.orderBy("BanLog.id", "desc"),
 			).as("banLogs"),
 		])
 		.where("User.id", "=", id)
@@ -670,10 +726,6 @@ const baseCalendarEventResultsQuery = (
 };
 
 /** Tier of the division the result was placed in, falling back to the tournament's own tier. */
-const RESULT_TIER = sql<
-	Tables["Tournament"]["tier"]
->`coalesce("TournamentDivisionTier"."tier", "Tournament"."tier")`;
-
 const baseTournamentResultsQuery = (
 	userId: number,
 	filters: ResultsFilters,
@@ -698,9 +750,7 @@ const baseTournamentResultsQuery = (
 					"=",
 					"TournamentResult.tournamentId",
 				)
-				.on(
-					sql<SqlBool>`"TournamentDivisionTier"."bracketIdx" = coalesce("TournamentTeam"."startingBracketIdx", 0)`,
-				),
+				.on(isStartingDivisionTier("TournamentTeam.startingBracketIdx")),
 		)
 		.where("TournamentResult.userId", "=", userId);
 
@@ -1033,6 +1083,7 @@ export async function search({
 		.selectFrom("User")
 		.leftJoin("PlusTier", "PlusTier.userId", "User.id")
 		.select(searchSelectedFields)
+		.where("User.isPlaceholder", "=", 0)
 		.where((eb) =>
 			eb.or(
 				includeExactMatches
@@ -1089,7 +1140,8 @@ export function searchExact(args: {
 	let query = db
 		.selectFrom("User")
 		.leftJoin("PlusTier", "PlusTier.userId", "User.id")
-		.select(searchSelectedFields);
+		.select(searchSelectedFields)
+		.where("User.isPlaceholder", "=", 0);
 
 	let filtered = false;
 
@@ -1247,14 +1299,13 @@ export function insertFriendCode(args: TablesInsertable["UserFriendCode"]) {
 export function upsert(
 	args: Pick<
 		TablesInsertable["User"],
-		| "discordId"
-		| "discordName"
+		| "defaultName"
 		| "discordUniqueName"
 		| "twitch"
 		| "youtubeId"
 		| "youtubeName"
 		| "bsky"
-	>,
+	> & { discordId: string },
 ) {
 	return db
 		.insertInto("User")
@@ -1348,8 +1399,6 @@ type UpdateProfileArgs = Pick<
 	| "commissionText"
 	| "commissionsOpen"
 > & {
-	favoriteTrophyIds?: number[] | null;
-	hiddenTrophyIds?: number[] | null;
 	customAvatarImgId?: number | null;
 };
 export function updateOwnProfile(args: UpdateProfileArgs) {
@@ -1380,12 +1429,6 @@ export function updateOwnProfile(args: UpdateProfileArgs) {
 				customName: args.customName,
 				pronouns: args.pronouns,
 				inGameName: args.inGameName,
-				favoriteTrophyIds: args.favoriteTrophyIds
-					? JSON.stringify(args.favoriteTrophyIds)
-					: null,
-				hiddenTrophyIds: args.hiddenTrophyIds
-					? JSON.stringify(args.hiddenTrophyIds)
-					: null,
 				commissionText: args.commissionText,
 				commissionsOpen: args.commissionsOpen,
 				commissionsOpenedAt:
@@ -1571,9 +1614,9 @@ export async function anyUserPrefersNoScreen(
 
 	const result = await db
 		.selectFrom("User")
-		.select("User.noScreen")
+		.select("User.id")
 		.where("User.id", "in", userIds)
-		.where("User.noScreen", "=", 1)
+		.where(avoidsScreen(), "=", 1)
 		.executeTakeFirst();
 
 	return Boolean(result);
@@ -1662,6 +1705,25 @@ export function findIdsByStreamAccounts({
 					? [eb("User.youtubeId", "in", youtubeIds)]
 					: []),
 			]),
+		)
+		.execute();
+}
+
+async function replaceWidgets(
+	trx: Transaction<DB>,
+	userId: number,
+	widgets: Array<Tables["UserWidget"]["widget"]>,
+) {
+	await trx.deleteFrom("UserWidget").where("userId", "=", userId).execute();
+
+	await trx
+		.insertInto("UserWidget")
+		.values(
+			widgets.map((widget, index) => ({
+				userId,
+				index,
+				widget: JSON.stringify(widget),
+			})),
 		)
 		.execute();
 }

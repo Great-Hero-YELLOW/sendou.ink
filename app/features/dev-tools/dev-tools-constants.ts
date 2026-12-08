@@ -45,6 +45,14 @@ export const SAMPLE_NOTIFICATIONS: {
 			tournamentTeamId: 1,
 		},
 	},
+	TO_TEAM_MEMBER_LEFT: {
+		type: "TO_TEAM_MEMBER_LEFT",
+		meta: {
+			...SAMPLE_TOURNAMENT,
+			teamName: "Team Olive",
+			leaverUsername: "Sendou",
+		},
+	},
 	TO_BRACKET_STARTED: {
 		type: "TO_BRACKET_STARTED",
 		meta: { ...SAMPLE_TOURNAMENT, bracketIdx: 0, bracketName: "Main bracket" },
@@ -119,8 +127,30 @@ export const SAMPLE_NOTIFICATIONS: {
 		type: "TO_LEAGUE_MATCH_STARTING_SOON",
 		meta: { tournamentId: 1, matchId: 1, ...SAMPLE_OPPONENT },
 	},
+	TO_MATCH_STATION_ASSIGNED: {
+		type: "TO_MATCH_STATION_ASSIGNED",
+		meta: {
+			tournamentId: 1,
+			matchId: 1,
+			station: "Station 3 (north corner)",
+			matchName: "Winners Round 2.1",
+			...SAMPLE_OPPONENT,
+		},
+	},
+	TO_MATCH_STATION_MOVED: {
+		type: "TO_MATCH_STATION_MOVED",
+		meta: {
+			tournamentId: 1,
+			matchId: 1,
+			station: "Station 5",
+			matchName: "Winners Round 2.1",
+			...SAMPLE_OPPONENT,
+		},
+	},
 	SCRIM_AUTO_DELETED: { type: "SCRIM_AUTO_DELETED", meta: { at: Date.now() } },
+	SCRIM_RELISTED: { type: "SCRIM_RELISTED", meta: { id: 1 } },
 	COMMISSIONS_CLOSED: { type: "COMMISSIONS_CLOSED" },
+	NO_SCREEN_REENABLE: { type: "NO_SCREEN_REENABLE" },
 	FRIEND_REQUEST_RECEIVED: {
 		type: "FRIEND_REQUEST_RECEIVED",
 		meta: { senderId: ADMIN_ID, senderUsername: "Sendou" },

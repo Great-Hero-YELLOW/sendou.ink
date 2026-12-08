@@ -4,7 +4,6 @@ import { db } from "~/db/sql";
 import type { Tables } from "~/db/tables";
 import { modesShort } from "~/modules/in-game-lists/modes";
 import type { MainWeaponId } from "~/modules/in-game-lists/types";
-import { peakXpOverallSql } from "~/utils/kysely.server";
 
 export type XRankPlacementInsertArgs = Omit<
 	Tables["XRankPlacement"],
@@ -63,6 +62,16 @@ export function deleteAllByMonthYear(
 		.execute();
 }
 
+/** Id of the newest placement. Ids are never reused, so it changes with every import. */
+export async function findLatestId() {
+	const row = await db
+		.selectFrom("XRankPlacement")
+		.select(({ fn }) => fn.max("XRankPlacement.id").as("id"))
+		.executeTakeFirst();
+
+	return row?.id ?? null;
+}
+
 export function unlinkPlayerByUserId(userId: number) {
 	return db
 		.updateTable("SplatoonPlayer")
@@ -93,19 +102,6 @@ export async function findTenStarWeaponSplIdsByUserId(userId: number) {
 	return rows.map((row) => row.weaponSplId);
 }
 
-/** From the linked player's denormalized `SplatoonPlayer.peakXp` (see {@link refreshAllPeakXp}); `null` without one. */
-export async function findPeakVerifiedXpByUserId(
-	userId: Tables["User"]["id"],
-): Promise<number | null> {
-	const row = await db
-		.selectFrom("SplatoonPlayer")
-		.where("SplatoonPlayer.userId", "=", userId)
-		.select(peakXpOverallSql().as("overall"))
-		.executeTakeFirst();
-
-	return row?.overall ?? null;
-}
-
 function xRankPlacementsQueryBase() {
 	return db
 		.selectFrom("XRankPlacement")
@@ -126,10 +122,20 @@ function xRankPlacementsQueryBase() {
 		.select(["SplatoonPlayer.userId", "User.customUrl"]);
 }
 
+/** The leaderboard of one month, mode and division, ordered by rank. Only what the leaderboard table shows. */
 export async function findPlacementsOfMonth(
 	args: Pick<Tables["XRankPlacement"], "mode" | "region" | "month" | "year">,
 ) {
-	return await xRankPlacementsQueryBase()
+	return await db
+		.selectFrom("XRankPlacement")
+		.select([
+			"XRankPlacement.id",
+			"XRankPlacement.weaponSplId",
+			"XRankPlacement.name",
+			"XRankPlacement.power",
+			"XRankPlacement.rank",
+			"XRankPlacement.playerId",
+		])
 		.where("XRankPlacement.mode", "=", args.mode)
 		.where("XRankPlacement.region", "=", args.region)
 		.where("XRankPlacement.month", "=", args.month)
@@ -231,6 +237,10 @@ export async function findPeaksByUserId(
 
 export type FindPlacement = InferResult<
 	ReturnType<typeof xRankPlacementsQueryBase>
+>[number];
+
+export type FindMonthPlacement = Awaited<
+	ReturnType<typeof findPlacementsOfMonth>
 >[number];
 
 export async function refreshAllPeakXp() {

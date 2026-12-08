@@ -17,7 +17,7 @@ import {
 import * as SQGroupRepository from "~/features/sendouq/SQGroupRepository.server";
 import * as TournamentRepository from "~/features/tournament/TournamentRepository.server";
 import type { TournamentSummary } from "~/features/tournament-bracket/core/summarizer.server";
-import { dateToYYYYMMDD } from "~/utils/dates";
+import { dateToDatabaseTimestamp, dateToYYYYMMDD } from "~/utils/dates";
 import { invariant } from "~/utils/invariant";
 import { withUserId } from "~/utils/Test";
 import * as GroupMatchContinueVoteRepository from "./GroupMatchContinueVoteRepository.server";
@@ -30,6 +30,7 @@ const setupMatch = async ({
 }: {
 	createdAt?: Date;
 	isMatchmade?: boolean;
+	isReported?: boolean;
 } = {}) => {
 	const users = await UserFactory.createMany(FULL_GROUP_SIZE * 2);
 	const alphaMembers = users.slice(0, FULL_GROUP_SIZE);
@@ -60,6 +61,12 @@ const fetchMapResults = async (matchId: number) => {
 		.where("matchId", "=", matchId)
 		.orderBy("index", "asc")
 		.execute();
+};
+
+const countReportedMaps = async (matchId: number) => {
+	const maps = await fetchMapResults(matchId);
+
+	return maps.filter((m) => m.winnerGroupId !== null).length;
 };
 
 const fetchGroup = async (groupId: number) => {
@@ -196,6 +203,21 @@ describe("lockMatchWithoutSkillChange", () => {
 		expect(skills[0].userId).toBeNull();
 	});
 
+	test("stamps the dummy skill with the time of locking", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			const { match } = await setupMatch();
+			vi.setSystemTime(add(new Date(), { hours: 1 }));
+
+			await SQMatchRepository.lockMatchWithoutSkillChange(match);
+
+			const skills = await fetchSkills(match.id);
+			expect(skills[0].createdAt).toBe(dateToDatabaseTimestamp(new Date()));
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	test("marks the chat room inactive", async () => {
 		const { match } = await setupMatch();
 
@@ -218,81 +240,29 @@ describe("lockMatchWithoutSkillChange", () => {
 	});
 });
 
-describe("cancelMatch", () => {
+describe("staffCancelMatch", () => {
 	let setup: Awaited<ReturnType<typeof setupMatch>>;
 
 	beforeEach(async () => {
 		setup = await setupMatch();
 	});
 
-	test("first cancel report sets group inactive", async () => {
+	test("cant cancel a locked match", async () => {
+		await SQMatchRepository.lockMatchWithoutSkillChange(setup.match);
+
 		const result = await withUserId(setup.alphaMembers[0].id, () =>
-			SQMatchRepository.cancelMatch({
-				matchId: setup.match.id,
-			}),
-		);
-
-		expect(result.status).toBe("CANCEL_REPORTED");
-		expect(result.shouldRefreshCaches).toBe(false);
-
-		const alphaGroup = await fetchGroup(setup.alphaGroupId);
-		expect(alphaGroup?.status).toBe("INACTIVE");
-	});
-
-	test("matching cancel confirms and locks match", async () => {
-		await withUserId(setup.alphaMembers[0].id, () =>
-			SQMatchRepository.cancelMatch({
-				matchId: setup.match.id,
-			}),
-		);
-
-		const result = await withUserId(setup.bravoMembers[0].id, () =>
-			SQMatchRepository.cancelMatch({
-				matchId: setup.match.id,
-			}),
-		);
-
-		expect(result.status).toBe("CANCEL_CONFIRMED");
-		expect(result.shouldRefreshCaches).toBe(true);
-
-		const alphaGroup = await fetchGroup(setup.alphaGroupId);
-		const bravoGroup = await fetchGroup(setup.bravoGroupId);
-		expect(alphaGroup?.status).toBe("INACTIVE");
-		expect(bravoGroup?.status).toBe("INACTIVE");
-
-		const skills = await fetchSkills(setup.match.id);
-		expect(skills).toHaveLength(1);
-		expect(skills[0].season).toBe(-1);
-	});
-
-	test("cant cancel after score reported", async () => {
-		await SQMatchRepository.reportMapWinner({
-			matchId: setup.match.id,
-			winnerId: setup.alphaGroupId,
-			reportedByUserId: setup.alphaMembers[0].id,
-			reportedCount: 0,
-		});
-
-		const result = await withUserId(setup.bravoMembers[0].id, () =>
-			SQMatchRepository.cancelMatch({
-				matchId: setup.match.id,
-			}),
+			SQMatchRepository.staffCancelMatch(setup.match.id),
 		);
 
 		expect(result.status).toBe("CANT_CANCEL");
-		expect(result.shouldRefreshCaches).toBe(false);
 	});
 
-	test("admin cancel locks match without applying SP changes", async () => {
+	test("locks match without applying SP changes", async () => {
 		const result = await withUserId(setup.alphaMembers[0].id, () =>
-			SQMatchRepository.cancelMatch({
-				matchId: setup.match.id,
-				isAdminReport: true,
-			}),
+			SQMatchRepository.staffCancelMatch(setup.match.id),
 		);
 
 		expect(result.status).toBe("CANCEL_CONFIRMED");
-		expect(result.shouldRefreshCaches).toBe(true);
 
 		const alphaGroup = await fetchGroup(setup.alphaGroupId);
 		const bravoGroup = await fetchGroup(setup.bravoGroupId);
@@ -311,7 +281,7 @@ describe("cancelMatch", () => {
 		}
 	});
 
-	test("admin cancel deletes a pending cancel request's report", async () => {
+	test("deletes a pending cancel request's report", async () => {
 		await SQMatchRepository.requestCancelMatch({
 			matchId: setup.match.id,
 			requestedByUserId: setup.alphaMembers[0].id,
@@ -320,10 +290,7 @@ describe("cancelMatch", () => {
 		});
 
 		const result = await withUserId(setup.alphaMembers[0].id, () =>
-			SQMatchRepository.cancelMatch({
-				matchId: setup.match.id,
-				isAdminReport: true,
-			}),
+			SQMatchRepository.staffCancelMatch(setup.match.id),
 		);
 
 		expect(result.status).toBe("CANCEL_CONFIRMED");
@@ -702,6 +669,43 @@ describe("finalizeMatch", () => {
 });
 
 describe("reportMapWinner confirmation", () => {
+	test("rejects as stale a map report from a page two reports behind the set-ending score", async () => {
+		// alpha reported every map, bravo's page still shows the map before last in progress
+		const setup = await setupMatch({ isReported: true });
+		const reportedCount = await countReportedMaps(setup.match.id);
+
+		const result = await SQMatchRepository.reportMapWinner({
+			matchId: setup.match.id,
+			winnerId: setup.alphaGroupId,
+			reportedByUserId: setup.bravoMembers[0].id,
+			reportedCount: reportedCount - 2,
+		});
+
+		expect(result.status).toBe("STALE");
+		expect(
+			(await SQMatchRepository.findById(setup.match.id))?.isLocked,
+		).toBeFalsy();
+	});
+
+	test.each([
+		{ why: "same winner", winner: "alpha", expected: "MATCH_FINALIZED" },
+		{ why: "other winner", winner: "bravo", expected: "SCORE_DISAGREEMENT" },
+	] as const)(
+		"treats the other team reporting the deciding map at the same time as a confirmation ($why)",
+		async ({ winner, expected }) => {
+			const setup = await setupMatch({ isReported: true });
+
+			const result = await SQMatchRepository.reportMapWinner({
+				matchId: setup.match.id,
+				winnerId: winner === "alpha" ? setup.alphaGroupId : setup.bravoGroupId,
+				reportedByUserId: setup.bravoMembers[0].id,
+				reportedCount: (await countReportedMaps(setup.match.id)) - 1,
+			});
+
+			expect(result.status).toBe(expected);
+		},
+	);
+
 	test("rejects as stale a confirmation of a set-ending report undone and re-reported since", async () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
 		try {

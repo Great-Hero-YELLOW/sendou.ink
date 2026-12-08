@@ -12,7 +12,8 @@ import {
 	userChatNameHue,
 } from "~/utils/kysely.server";
 import { toDBBoolean } from "~/utils/sql";
-import type { ChatRoomType, PersistedSystemMessageType } from "./chat-types";
+import * as ChatCustomImageRepository from "./ChatCustomImageRepository.server";
+import type { ChatRoomType, SystemMessageType } from "./chat-types";
 
 const MESSAGES_DEFAULT_LIMIT = 500;
 
@@ -49,8 +50,8 @@ export async function findAllOpenRoomIdsByUserId(
 		subHours(new Date(), SQ_MEMBERSHIP_LOOKBACK_HOURS),
 	);
 
-	// the opponent ids live in JSON, and only literal team ids get the two
-	// expression indexes over them picked, so they are fetched first
+	// the opponent ids live in JSON, and only a list of team ids (not a subquery over the
+	// memberships) gets the expression indexes over them picked, so they are fetched first
 	const tournamentTeamIds = (
 		await db
 			.selectFrom("TournamentTeamMember")
@@ -59,13 +60,20 @@ export async function findAllOpenRoomIdsByUserId(
 			.execute()
 	).map((row) => row.tournamentTeamId);
 
+	// one JSON parameter instead of a placeholder per team keeps the SQL the same for every user
 	const tournamentMatchRooms = async (column: "opponentOne" | "opponentTwo") =>
 		tournamentTeamIds.length === 0
 			? []
 			: db
 					.selectFrom("TournamentMatch")
 					.select("TournamentMatch.chatRoomId as id")
-					.where(opponentTeamId(column), "in", tournamentTeamIds)
+					.where(
+						opponentTeamId(column),
+						"in",
+						sql<number>`(select "value" from json_each(${JSON.stringify(tournamentTeamIds)}))`,
+					)
+					// only the matches with a room are in the opponent + room indexes
+					.where("TournamentMatch.chatRoomId", "is not", null)
 					.where(openRoom("TournamentMatch.chatRoomId"))
 					.execute();
 
@@ -108,7 +116,61 @@ export async function findAllOpenRoomIdsByUserId(
 			)
 			.select("TournamentTeam.chatRoomId as id")
 			.where("TournamentTeamMember.userId", "=", userId)
+			// only the teams with a room are in the id + room index
+			.where("TournamentTeam.chatRoomId", "is not", null)
 			.where(openRoom("TournamentTeam.chatRoomId"))
+			.execute(),
+		// open broadcast rooms are few, so unlike the others this starts from them; mirrors
+		// who `organizerPermissions` lets manage matches
+		await db
+			.selectFrom("TournamentBroadcast")
+			.select("TournamentBroadcast.chatRoomId as id")
+			.where(openRoom("TournamentBroadcast.chatRoomId"))
+			.where((eb) =>
+				eb.or([
+					eb.exists(
+						eb
+							.selectFrom("TournamentStaff")
+							.select("TournamentStaff.userId")
+							.whereRef(
+								"TournamentStaff.tournamentId",
+								"=",
+								"TournamentBroadcast.tournamentId",
+							)
+							.where("TournamentStaff.userId", "=", userId),
+					),
+					eb.exists(
+						eb
+							.selectFrom("CalendarEvent")
+							.leftJoin("TournamentOrganizationMember", (join) =>
+								join
+									.onRef(
+										"TournamentOrganizationMember.organizationId",
+										"=",
+										"CalendarEvent.organizationId",
+									)
+									.on("TournamentOrganizationMember.userId", "=", userId)
+									.on("TournamentOrganizationMember.role", "!=", "MEMBER"),
+							)
+							.select("CalendarEvent.id")
+							.whereRef(
+								"CalendarEvent.tournamentId",
+								"=",
+								"TournamentBroadcast.tournamentId",
+							)
+							.where((innerEb) =>
+								innerEb.or([
+									innerEb("CalendarEvent.authorId", "=", userId),
+									innerEb(
+										"TournamentOrganizationMember.userId",
+										"is not",
+										null,
+									),
+								]),
+							),
+					),
+				]),
+			)
 			.execute(),
 		await db
 			.selectFrom("ScrimPostUser")
@@ -190,7 +252,7 @@ export async function findAllOpenRoomIdsByUserId(
 	);
 }
 
-/** Returns the latest `limit` messages of a room, oldest first, authors resolved live. */
+/** Returns the latest `limit` messages of a room, oldest first, authors and custom stickers and emotes resolved live. */
 export async function findAllMessagesByRoomId(
 	roomId: number,
 	{ limit = MESSAGES_DEFAULT_LIMIT }: { limit?: number } = {},
@@ -203,16 +265,20 @@ export async function findAllMessagesByRoomId(
 		.limit(limit)
 		.execute();
 
-	return rows.reverse();
+	return ChatCustomImageRepository.withCustomImages(rows.reverse());
 }
 
-/** Returns a message with its author resolved live. */
-export function findMessageById(messageId: number) {
-	return db
+/** Returns a message with its author and custom sticker and emotes resolved live. */
+export async function findMessageById(messageId: number) {
+	const row = await db
 		.selectFrom("ChatMessage")
 		.select(messageWithAuthorSelect)
 		.where("ChatMessage.id", "=", messageId)
 		.executeTakeFirst();
+	if (!row) return undefined;
+
+	const [message] = await ChatCustomImageRepository.withCustomImages([row]);
+	return message;
 }
 
 /** Users as rooms list their participants, for mentioning them. */
@@ -397,7 +463,7 @@ export async function insertMessage(args: InsertMessageArgs) {
 export function insertSystemMessage(
 	args: {
 		roomId: number;
-		type: PersistedSystemMessageType;
+		type: SystemMessageType;
 		authorUserId: number;
 	},
 	trx?: Transaction<DB>,
@@ -459,6 +525,7 @@ type ChatRoomOwnerColumn =
 	| "GroupMatch.chatRoomId"
 	| "TournamentMatch.chatRoomId"
 	| "TournamentTeam.chatRoomId"
+	| "TournamentBroadcast.chatRoomId"
 	| "ScrimPost.chatRoomId"
 	| "Lobby.chatRoomId"
 	| "LobbySet.alphaChatRoomId"
@@ -470,6 +537,7 @@ const OWNER_COLUMNS_BY_ROOM_TYPE = {
 	SQ_MATCH: ["GroupMatch.chatRoomId"],
 	TOURNAMENT_MATCH: ["TournamentMatch.chatRoomId"],
 	TOURNAMENT_TEAM: ["TournamentTeam.chatRoomId"],
+	TOURNAMENT_BROADCAST: ["TournamentBroadcast.chatRoomId"],
 	SCRIM: ["ScrimPost.chatRoomId"],
 	LOBBY: ["Lobby.chatRoomId"],
 	LOBBY_TEAM: ["LobbySet.alphaChatRoomId", "LobbySet.bravoChatRoomId"],

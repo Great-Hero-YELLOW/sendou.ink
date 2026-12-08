@@ -1,0 +1,92 @@
+/* Sizes and spots of the casters scene, the rules below follow them. */
+:global([data-broadcast]) {
+	--casters-header-top: 56px;
+	--casters-eyebrow-size: 26px;
+	--casters-title-size: 72px;
+	--casters-name-size: 34px;
+	--casters-pronouns-size: 26px;
+	--casters-matchup-bottom: 60px;
+	--casters-now-playing-bottom: 18px;
+	--casters-now-playing-left: 80px;
+}
+
+.casters {
+	font-family: var(--bc-font-display);
+}
+
+.eyebrow {
+	color: var(--bc-text-muted);
+	font-size: var(--casters-eyebrow-size);
+	font-weight: var(--bc-weight-semibold);
+}
+
+.title {
+	font-size: var(--casters-title-size);
+	font-weight: var(--bc-weight-bold);
+	line-height: 1;
+	text-transform: uppercase;
+}
+
+.frame {
+	border-radius: 2px;
+	/* outside the frame, so the camera under it shows whole */
+	outline: 6px solid var(--bc-border);
+}
+
+.name {
+	font-size: calc(var(--casters-name-size) * 1.3);
+	font-weight: var(--bc-weight-bold);
+	text-shadow: 0 2px 12px rgb(0 0 0 / 0.5);
+	text-transform: uppercase;
+
+	&::after {
+		background: var(--bc-accent);
+	}
+}
+
+.pronouns {
+	color: var(--bc-text-muted);
+	text-transform: none;
+	font-size: var(--casters-pronouns-size);
+	font-weight: var(--bc-weight-semibold);
+}
+
+.url {
+	color: var(--bc-text-muted);
+	text-transform: none;
+	font-size: var(--casters-pronouns-size);
+	font-weight: var(--bc-weight-semibold);
+}
+
+/* shows while a camera connects, its page being see-through, and behind a caster's avatar */
+.camera {
+	background: var(--bc-surface);
+}
+
+.cameraPlaceholder {
+	color: var(--bc-text-muted);
+	font-size: var(--casters-pronouns-size);
+	font-weight: var(--bc-weight-semibold);
+}
+
+.audio {
+	background: radial-gradient(
+		circle,
+		color-mix(in srgb, var(--bc-accent) 16%, var(--bc-surface)),
+		var(--bc-surface) 70%
+	);
+}
+
+.avatar {
+	background: var(--bc-surface-high);
+	color: var(--bc-text-muted);
+	font-size: var(--casters-title-size);
+	font-weight: var(--bc-weight-bold);
+}
+
+.speakingRing {
+	border: 8px solid var(--bc-accent);
+	box-shadow:
+		0 0 32px color-mix(in srgb, var(--bc-accent) 60%, transparent),
+		inset 0 0 24px color-mix(in srgb, var(--bc-accent) 40%, transparent);
+}

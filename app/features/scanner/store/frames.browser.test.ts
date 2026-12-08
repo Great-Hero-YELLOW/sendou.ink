@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { DetectedEvent } from "../core/detectors/types";
-import { sessionSummary } from "../core/sessions";
+import type { DetectedEvent } from "../core/events";
 import { deleteEvents, listEvents, loadEventFrame, saveEvent } from "./events";
 import { trimFrames } from "./frames";
 import {
@@ -17,7 +16,7 @@ const HOUR = 60 * 60 * 1000;
 const mapStart: DetectedEvent = {
 	type: "MapStart",
 	t: 0,
-	confidence: 0.9,
+	scores: { read: 0.9 },
 	data: { mode: "SZ", stage: 0 },
 };
 
@@ -79,8 +78,6 @@ describe("trimFrames", () => {
 			{
 				name: "game.mp4",
 				savedAt: Date.now(),
-				duration: 60,
-				summary: sessionSummary([]),
 			},
 			[{ ...mapStart, frame: frameOf(80) }],
 		);

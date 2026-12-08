@@ -107,7 +107,10 @@ function TeamBanner() {
 							{team.tag}
 						</div>
 					) : null}
-					{team.name} <BskyLink />
+					<div className={styles.bannerNameRow}>
+						<span className={styles.bannerNameText}>{team.name}</span>
+						<BskyLink />
+					</div>
 				</div>
 			</div>
 			{team.avatarUrl ? <div className={styles.bannerAvatarSpacer} /> : null}

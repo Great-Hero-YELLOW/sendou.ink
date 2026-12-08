@@ -972,6 +972,15 @@ export function hasAbDivisionsFinals(brackets: ParsedBracket[]): boolean {
 	);
 }
 
+/** Whether the tournament is one round robin bracket and nothing else (A/B divisions round robins excluded), so its groups end the tournament side by side. */
+export function isRoundRobinOnly(brackets: ParsedBracket[]): boolean {
+	return (
+		brackets.length === 1 &&
+		brackets[0].type === "round_robin" &&
+		!brackets[0].settings?.hasAbDivisions
+	);
+}
+
 /** Underground bracket = not part of the main progression, e.g. an optional bracket for early losers. */
 export function isUnderground(idx: number, brackets: ParsedBracket[]) {
 	invariant(idx < brackets.length, "Bracket index out of bounds");
@@ -1328,7 +1337,11 @@ export function destinationByPlacement({
 	return destination ?? null;
 }
 
-function sourceClaimsPlacement(source: DBSource, placement: number): boolean {
+/** Whether the source takes the team at `placement`: listed explicitly, or covered by `rest` (the last listed placement and everything below it). */
+export function sourceClaimsPlacement(
+	source: Pick<DBSource, "placements" | "rest">,
+	placement: number,
+): boolean {
 	if (source.placements.includes(placement)) return true;
 	if (source.rest && source.placements.length > 0 && placement > 0) {
 		return placement >= Math.max(...source.placements);
@@ -1341,6 +1354,59 @@ export function startingBrackets(progression: ParsedBracket[]): number[] {
 		.map((bracket, idx) => ({ bracket, idx }))
 		.filter(({ bracket }) => !bracket.sources)
 		.map(({ idx }) => idx);
+}
+
+/**
+ * Bracket idxs in the order the organizer chose to show the brackets in. Idxs the order doesn't
+ * know of (brackets added after it was saved) follow in progression order, unknown ones are left out.
+ */
+export function bracketIdxsInOrder(
+	bracketOrder: number[] | undefined,
+	bracketCount: number,
+): number[] {
+	const ordered = R.unique(bracketOrder ?? []).filter(
+		(idx) => idx >= 0 && idx < bracketCount,
+	);
+
+	return [
+		...ordered,
+		...R.range(0, bracketCount).filter((idx) => !ordered.includes(idx)),
+	];
+}
+
+/** Is `bracketOrder` every bracket idx of the progression exactly once? */
+export function isBracketOrder(
+	bracketOrder: number[],
+	progression: ParsedBracket[],
+): boolean {
+	return R.isDeepEqual(
+		R.sortBy(bracketOrder, (idx) => idx),
+		R.range(0, progression.length),
+	);
+}
+
+/**
+ * The bracket order to keep after the progression changes, brackets followed by their name as idxs
+ * shift when one is removed. A removed or renamed bracket leaves the order, so it ends up after the
+ * ordered ones like a newly added bracket.
+ */
+export function bracketOrderAfterProgressionChange({
+	bracketOrder,
+	oldProgression,
+	newProgression,
+}: {
+	bracketOrder: number[] | undefined;
+	oldProgression: ParsedBracket[];
+	newProgression: ParsedBracket[];
+}): number[] | undefined {
+	if (!bracketOrder) return undefined;
+
+	return bracketOrder.flatMap((oldIdx) => {
+		const name = oldProgression[oldIdx]?.name;
+		const newIdx = newProgression.findIndex((bracket) => bracket.name === name);
+
+		return newIdx === -1 ? [] : [newIdx];
+	});
 }
 
 /**

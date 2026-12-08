@@ -1,11 +1,11 @@
-import cachified from "@epic-web/cachified";
-import { hoursToMilliseconds } from "date-fns";
 import type { LoaderFunctionArgs } from "react-router";
+import * as R from "remeda";
 import type { WindowSchedule } from "~/features/availability/availability-types";
 import * as Availability from "~/features/availability/core/Availability";
-import * as VisibleSchedules from "~/features/availability/core/VisibleSchedules.server";
+import * as Schedules from "~/features/availability/core/Schedules.server";
 import type { RouteChatRoomInput } from "~/features/chat/chat-types";
 import * as RouteChatRooms from "~/features/chat/RouteChatRooms.server";
+import * as MapNoteRepository from "~/features/map-notes/MapNoteRepository.server";
 import * as MatchProfileRepository from "~/features/match-profile/MatchProfileRepository.server";
 import { resolveNotifications } from "~/features/notifications/core/resolve.server";
 import * as ScannerIngestRepository from "~/features/scanner-ingest/ScannerIngestRepository.server";
@@ -23,17 +23,18 @@ import {
 } from "~/features/tournament-bracket/core/Tournament.server";
 import { matchPageParamsSchema } from "~/features/tournament-bracket/tournament-bracket-schemas";
 import { showsOneGroupAtATime } from "~/features/tournament-bracket/tournament-bracket-utils";
+import { tournamentStationsState } from "~/features/tournament-stations/core/tournamentStationsState.server";
 import * as UserCardRepository from "~/features/user-card/UserCardRepository.server";
-import * as UserRepository from "~/features/user-page/UserRepository.server";
-import { cache, ttl } from "~/utils/cache.server";
 import { databaseTimestampNow } from "~/utils/dates";
-import { IS_E2E_TEST_RUN } from "~/utils/e2e";
-import { logger } from "~/utils/logger";
 import type { SerializeFrom } from "~/utils/remix";
 import { notFound, notFoundIfNullish, parseParams } from "~/utils/remix.server";
 import { executeRoll } from "../core/executeRoll.server";
 import * as LeagueScheduling from "../core/LeagueScheduling";
-import { mapListFromResults, resolveMapList } from "../core/mapList.server";
+import {
+	mapListFromResults,
+	resolveMatchMapList,
+} from "../core/mapList.server";
+import { cachedMatchNoScreen } from "../core/matchNoScreen.server";
 import type { FindMatchById } from "../TournamentMatchRepository.server";
 import * as TournamentMatchRepository from "../TournamentMatchRepository.server";
 
@@ -114,50 +115,32 @@ export const loader = async ({ params }: LoaderFunctionArgs) => {
 		}
 	}
 
-	// cached so a noScreen preference change doesn't change the selection once the match has started
 	const noScreen =
 		match.opponentOne?.id && match.opponentTwo?.id
-			? await cachified({
-					key: `no-screen-mid-${matchId}-${match.opponentOne.id}-${match.opponentTwo.id}`,
-					cache,
-					// avoid preferences from other test runs leaking in
-					ttl: IS_E2E_TEST_RUN ? -1 : ttl(hoursToMilliseconds(48)),
-					async getFreshValue() {
-						return UserRepository.anyUserPrefersNoScreen(
-							match.players.map((p) => p.id),
-						);
-					},
+			? await cachedMatchNoScreen({
+					matchId,
+					opponentOneId: match.opponentOne.id,
+					opponentTwoId: match.opponentTwo.id,
+					playerIds: match.players.map((p) => p.id),
 				})
 			: null;
 
-	const mapList =
-		match.opponentOne?.id && match.opponentTwo?.id
-			? matchIsOver
-				? mapListFromResults(results)
-				: resolveMapList({
-						tournamentId,
-						matchId,
-						teams: [match.opponentOne.id, match.opponentTwo.id],
-						mapPoolByTeamId: (teamId) => teamFullById(teamId)?.mapPool ?? [],
-						mapPickingStyle: match.mapPickingStyle,
-						maps: match.roundMaps,
-						pool: tournament.mapPool,
-						modesIncluded: tournament.modesIncluded,
-						pickBanEvents,
-						recentlyPlayedMaps:
-							match.mapPickingStyle !== "TO"
-								? await TournamentTeamRepository.findRecentlyPlayedMapsByIds({
-										teamIds: [match.opponentOne.id, match.opponentTwo.id],
-										excludeMatchId: matchId,
-									}).catch((error) => {
-										logger.error("Failed to fetch recently played maps", error);
-										return undefined;
-									})
-								: undefined,
-						isWaitingForPreviousRound:
-							tournament.matchStatusById(matchId) === "PENDING",
-					})
-			: null;
+	const mapList = matchIsOver
+		? match.opponentOne?.id && match.opponentTwo?.id
+			? mapListFromResults(results)
+			: null
+		: await resolveMatchMapList({
+				match,
+				tournament,
+				pickBanEvents,
+				mapPoolByTeamId: (teamId) => teamFullById(teamId)?.mapPool ?? [],
+			});
+
+	const currentMap = matchIsOver
+		? undefined
+		: mapList?.filter((map) => !map.bannedByTournamentTeamId)[
+				(match.opponentOne?.score ?? 0) + (match.opponentTwo?.score ?? 0)
+			];
 
 	const endedEarly = matchIsOver
 		? matchEndedEarly({
@@ -188,12 +171,31 @@ export const loader = async ({ params }: LoaderFunctionArgs) => {
 		isParticipant,
 	});
 
+	const stationsState = await tournamentStationsState(tournament);
+	const matchStation = matchIsOver
+		? null
+		: (stationsState?.stationByMatchId.get(matchId) ?? null);
+
+	// station notices go to the teams only
+	if (tournament.isLan && user && isParticipant) {
+		for (const type of [
+			"TO_MATCH_STATION_ASSIGNED",
+			"TO_MATCH_STATION_MOVED",
+		] as const) {
+			await resolveNotifications({
+				userIds: [user.id],
+				type,
+				meta: { matchId },
+			});
+		}
+	}
+
 	const canJoin =
 		!matchIsOver &&
-		match.opponentOne?.id != null &&
-		match.opponentTwo?.id != null &&
+		R.isNonNullish(match.opponentOne?.id) &&
+		R.isNonNullish(match.opponentTwo?.id) &&
 		(isParticipant || tournament.isOrganizerOrStreamer(user)) &&
-		(schedule.phase === "CLOSED" || schedule.phase === "SCHEDULED");
+		!LeagueScheduling.blocksPlay(schedule.phase);
 
 	return {
 		...(await UserCardRepository.findAllByUserIdsCached({
@@ -220,6 +222,10 @@ export const loader = async ({ params }: LoaderFunctionArgs) => {
 				: null,
 		ingestedScoreboards,
 		mapList,
+		// of the map played next, which gives the viewer the notes tab
+		hasMapNotes: currentMap
+			? await MapNoteRepository.existsVisibleByStageId(currentMap.stageId)
+			: false,
 		teams: [match.opponentOne?.id, match.opponentTwo?.id].flatMap(
 			(tournamentTeamId) => {
 				const team = tournamentTeamId ? teamFullById(tournamentTeamId) : null;
@@ -244,6 +250,13 @@ export const loader = async ({ params }: LoaderFunctionArgs) => {
 		),
 		canJoin,
 		schedule,
+		// LAN only
+		station: matchStation,
+		// the match played now on its station needs no countdown
+		eta:
+			matchIsOver || matchStation?.isNow
+				? null
+				: (stationsState?.etas.matchStarts.get(matchId) ?? null),
 		// the views can't derive these themselves, the layout ships no bracket match data
 		bracketContext: {
 			bracketIdx,
@@ -377,7 +390,7 @@ async function ownTeamAvailability({
 }) {
 	const memberUserIds = tournament.teamById(ownTeamId)?.memberUserIds ?? [];
 
-	const { reportedWeeks, busyByUserId } = await VisibleSchedules.findByUserIds({
+	const { reportedWeeks, busyByUserId } = await Schedules.findVisibleByUserIds({
 		userIds: memberUserIds,
 		viewerId,
 		...window,

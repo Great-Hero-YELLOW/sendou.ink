@@ -10,6 +10,7 @@ import {
 	tournamentFromParams,
 } from "~/features/tournament-bracket/core/Tournament.server";
 import { tournamentChannel } from "~/features/tournament-bracket/tournament-bracket-utils";
+import { autoAssignStations } from "~/features/tournament-stations/core/autoAssignStations.server";
 import { defineAction } from "~/form/define-action.server";
 import { errorToastIfFalsy, successToast } from "~/utils/remix.server";
 import { assertUnreachable } from "~/utils/types";
@@ -89,6 +90,28 @@ export const action = defineAction(
 				message = "Tournament progression updated";
 				break;
 			}
+			case "UPDATE_BRACKET_ORDER": {
+				requireTournamentOrganizer(tournament, user);
+				errorToastIfFalsy(
+					!tournament.ctx.isFinalized,
+					"Tournament is finalized",
+				);
+				errorToastIfFalsy(
+					Progression.isBracketOrder(
+						body.bracketOrder,
+						tournament.ctx.settings.bracketProgression,
+					),
+					"Bracket order must include every bracket once",
+				);
+
+				await TournamentRepository.updateBracketOrder({
+					tournamentId: tournament.ctx.id,
+					bracketOrder: body.bracketOrder,
+				});
+
+				message = "Bracket order updated";
+				break;
+			}
 			case "REOPEN_TOURNAMENT": {
 				requireTournamentAdmin(tournament, user);
 				errorToastIfFalsy(
@@ -111,6 +134,7 @@ export const action = defineAction(
 		}
 
 		clearTournamentDataCache(tournamentId);
+		await autoAssignStations(tournament);
 
 		ChatSystemMessage.send({ channel: tournamentChannel(tournamentId) });
 

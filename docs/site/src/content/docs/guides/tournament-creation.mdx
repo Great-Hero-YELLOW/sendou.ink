@@ -31,6 +31,8 @@ Name of the tournament.
 
 Description of the tournament, shown when registering. Supports Markdown including embedding images.
 
+Writing `<trophy />` in the description shows the tournament's [trophy prize](#badge-prizes) at that spot. Without a trophy prize it shows nothing.
+
 ### Organization
 
 Which organization to host the tournament under. Note that if you do not have global tournament adder permissions (patron perk) you can only host tournaments for organizations that are "established". To host a tournament for such an organization you need either the Admin or Organizer role.
@@ -42,6 +44,10 @@ Rules of the tournament. Supports Markdown including embedding images.
 ### Date
 
 When the tournament starts. Note that unlike calendar events, tournaments can only have one actual starting time. Start times for additional brackets are set separately in the tournament format section.
+
+### In-person event (LAN)
+
+Makes the tournament a LAN held at a venue, with times in the venue's timezone, stations and a few other differences. Can only be set when creating the tournament. See [LAN tournaments](/guides/lan-tournaments/).
 
 ### Discord server invite URL
 
@@ -55,7 +61,7 @@ Tags that apply to your tournament. Please take a look at the selection and choo
 
 Badges awarded to the winners of the tournament. You can only select badges you manage.
 
-Alternatively a trophy prize can be picked from the trophies of the tournament's organization. A tournament can have either badge prizes or a trophy prize, not both.
+Alternatively a trophy prize can be picked from the trophies of the tournament's organization. A tournament can have either badge prizes or a trophy prize, not both. To show the trophy on the tournament's page, add `<trophy />` to the [description](#description).
 
 ### Logo
 
@@ -85,10 +91,6 @@ Host the event as ranked or not. Ranked tournaments affect SP and contribute to 
 - Skill capped in any way
 
 If you are not sure whether your event qualifies to be ran as ranked, ask before hosting.
-
-### Splattercolor Screen toggle
-
-When enabled, Splattercolor Screen is banned in a match if the teams' accessibility preferences call for it.
 
 ### LFG tab
 

@@ -13,14 +13,16 @@ import {
 import { ModeImage } from "~/components/Image";
 import { LocaleTimeRange } from "~/components/LocaleTimeRange";
 import { Main } from "~/components/Main";
+import { Pagination } from "~/components/Pagination";
 import { topSearchPage } from "~/features/top-search/top-search-urls";
+import { useSearchParamPagination } from "~/hooks/useSearchParamPagination";
 import { rankedModesShort } from "~/modules/in-game-lists/modes";
 import { useSearchParamsTyped } from "~/modules/search-params/hooks";
 import { metaTags, ogPageImage } from "~/utils/remix";
 import type { SendouRouteHandle } from "~/utils/remix.server";
 import { navIconUrl } from "~/utils/urls";
 import { DivisionImage } from "../components/DivisionImage";
-import { PlacementsTable } from "../components/Placements";
+import { LeaderboardPlacementsTable } from "../components/Placements";
 import { loader } from "../loaders/xsearch.server";
 import { topSearchSearchParams } from "../top-search-search-params";
 import { type MonthYear, monthYearToSpan } from "../top-search-utils";
@@ -50,6 +52,11 @@ export const meta: MetaFunction = (args) => {
 
 export default function XSearchPage() {
 	const data = useLoaderData<typeof loader>();
+	const pagination = useSearchParamPagination({
+		definition: topSearchSearchParams,
+		currentPage: data.currentPage,
+		pagesCount: data.pagesCount,
+	});
 
 	return (
 		<Main halfWidth className="stack lg">
@@ -58,7 +65,8 @@ export default function XSearchPage() {
 				<ModeFilter />
 				<DivisionFilter />
 			</div>
-			<PlacementsTable placements={data.placements} />
+			<LeaderboardPlacementsTable placements={data.placements} />
+			{data.pagesCount > 1 ? <Pagination {...pagination} /> : null}
 		</Main>
 	);
 }
@@ -107,10 +115,11 @@ function MonthYearSpan({ monthYear }: { monthYear: MonthYear }) {
 
 	return (
 		<LocaleTimeRange
-			from={new Date(span.from.year, span.from.month - 1)}
-			to={new Date(span.to.year, span.to.month - 1)}
+			from={span.from}
+			to={span.to}
 			options={{ month: "numeric", year: "numeric" }}
 			inline
+			wallClock
 			data-testid={`xsearch-select-option-${monthYearToKey(monthYear)}`}
 		/>
 	);
@@ -183,7 +192,11 @@ function keyToMonthYear(key: string): MonthYear {
 function monthYearSpanTextValue(monthYear: MonthYear) {
 	const span = monthYearToSpan(monthYear);
 
-	return `${span.from.month}/${span.from.year} - ${span.to.month}/${span.to.year}`;
+	return `${monthYearOfDate(span.from)} - ${monthYearOfDate(span.to)}`;
+}
+
+function monthYearOfDate(date: Date) {
+	return `${date.getMonth() + 1}/${date.getFullYear()}`;
 }
 
 function monthYearsGroupedByYear(monthYears: Array<MonthYear>) {

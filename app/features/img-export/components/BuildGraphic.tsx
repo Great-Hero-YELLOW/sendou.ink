@@ -1,4 +1,5 @@
 import clsx from "clsx";
+import type * as React from "react";
 import { useTranslation } from "react-i18next";
 import { Avatar } from "~/components/Avatar";
 import { CircleBackdrop } from "~/components/CircleBackdrop";
@@ -9,7 +10,7 @@ import { buildToAbilityPoints } from "~/features/build-analyzer/core/ability-poi
 import { getAbilityChunksMapAsArray } from "~/features/build-analyzer/core/abilityChunksCalc";
 import { apFromMap } from "~/features/build-analyzer/core/utils";
 import type { BuildWeaponWithTop500Info } from "~/features/builds/builds-types";
-import * as Patches from "~/features/builds/core/patches";
+import * as Patches from "~/features/builds/core/Patches";
 import type {
 	Ability as AbilityType,
 	AbilityWithUnknown,
@@ -26,7 +27,9 @@ import {
 import styles from "./BuildGraphic.module.css";
 import { GraphicContainer } from "./Graphic";
 
-const BUILD_GRAPHIC_WIDTH = 380;
+const BUILD_GRAPHIC_WIDTH = 340;
+
+const ABILITY_CHUNKS_MAX_PER_ROW = 7;
 
 export interface BuildGraphicOwner {
 	id: number;
@@ -255,14 +258,22 @@ function AbilityChunksRow({ abilities }: { abilities: BuildAbilitiesTuple }) {
 
 	if (abilityChunks.length === 0) return null;
 
+	const rowCount = Math.ceil(abilityChunks.length / ABILITY_CHUNKS_MAX_PER_ROW);
+	const chunksPerRow = Math.ceil(abilityChunks.length / rowCount);
+
 	return (
 		<div className={styles.abilityChunks}>
-			{abilityChunks.map(([ability, count]) => (
-				<div key={ability} className={styles.abilityChunk}>
-					<AbilityIcon ability={ability} isSmall />
-					<div className={styles.abilityChunkCount}>{count}</div>
-				</div>
-			))}
+			<div
+				className={styles.abilityChunksList}
+				style={{ "--chunks-per-row": chunksPerRow } as React.CSSProperties}
+			>
+				{abilityChunks.map(([ability, count]) => (
+					<div key={ability} className={styles.abilityChunk}>
+						<AbilityIcon ability={ability} isSmall />
+						<div className={styles.abilityChunkCount}>{count}</div>
+					</div>
+				))}
+			</div>
 		</div>
 	);
 }

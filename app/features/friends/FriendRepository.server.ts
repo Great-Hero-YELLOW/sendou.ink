@@ -73,7 +73,14 @@ export async function findByUserIdWithActivity(userId: number) {
 function withLfgJoins<QB extends SelectQueryBuilder<any, any, any>>(qb: QB) {
 	const nowTimestamp = databaseTimestampNow();
 
-	return (qb as SelectQueryBuilder<DB, keyof DB, Record<string, never>>)
+	// only the tables the callers select from: with `keyof DB` type checking the joins took ~5s
+	const baseQuery = qb as SelectQueryBuilder<
+		DB,
+		"User" | "Friendship",
+		Record<string, never>
+	>;
+
+	return baseQuery
 		.leftJoin("TournamentTeamMember", (join) =>
 			join
 				.onRef("TournamentTeamMember.userId", "=", "User.id")
@@ -116,16 +123,10 @@ function withLfgJoins<QB extends SelectQueryBuilder<any, any, any>>(qb: QB) {
 		)
 		.leftJoin("Tournament", "Tournament.id", "TournamentTeam.tournamentId")
 		.leftJoin("CalendarEvent", "CalendarEvent.tournamentId", "Tournament.id")
-		.leftJoin(
-			"CalendarEventDate",
-			"CalendarEventDate.eventId",
-			"CalendarEvent.id",
-		)
 		.select((eb) => [
 			...commonUserSelect(eb),
 			"CalendarEvent.name as tournamentName",
 			"TournamentTeam.tournamentId",
-			"CalendarEventDate.startsAt as tournamentStartTime",
 			sql<
 				number | null
 			>`(SELECT COUNT(*) FROM "TournamentTeamMember" "ttm" WHERE "ttm"."tournamentTeamId" = "TournamentTeam"."id")`.as(
@@ -334,8 +335,7 @@ export async function findFriendRequestByIdAndReceiver({
 }) {
 	return db
 		.selectFrom("FriendRequest")
-		.innerJoin("User", "User.id", "FriendRequest.senderId")
-		.select(["FriendRequest.senderId", "User.username as senderUsername"])
+		.select("FriendRequest.senderId")
 		.where("FriendRequest.id", "=", id)
 		.where("FriendRequest.receiverId", "=", receiverId)
 		.executeTakeFirst();

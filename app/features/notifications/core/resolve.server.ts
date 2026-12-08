@@ -22,6 +22,7 @@ const RESOLUTION_TRIGGERS = {
 		"responds to the ready check, or it ends (match created or the check expired)",
 	SQ_NEW_MATCH: "visits the match page",
 	TO_ADDED_TO_TEAM: null,
+	TO_TEAM_MEMBER_LEFT: null,
 	TO_BRACKET_STARTED: "visits the tournament's brackets page",
 	TO_CHECK_IN_OPENED: "their team checks in (by a member or the organizer)",
 	TO_TEST_CREATED: null,
@@ -48,8 +49,12 @@ const RESOLUTION_TRIGGERS = {
 	TO_LEAGUE_MATCH_SCHEDULED: "visits the set's match page",
 	TO_LEAGUE_MATCH_STARTING_SOON:
 		"visits the set's match page, or the set gets rescheduled",
+	TO_MATCH_STATION_ASSIGNED: "visits the match page",
+	TO_MATCH_STATION_MOVED: "visits the match page",
 	SCRIM_AUTO_DELETED: null,
+	SCRIM_RELISTED: null,
 	COMMISSIONS_CLOSED: null,
+	NO_SCREEN_REENABLE: "enables avoiding Splattercolor Screen again",
 	FRIEND_REQUEST_RECEIVED:
 		"accepts or declines the request, or the sender cancels it",
 	TEAM_EVENT_ADDED: "visits the team's schedule page",

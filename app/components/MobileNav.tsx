@@ -18,7 +18,6 @@ import { useUser } from "~/features/auth/core/user";
 import { ScheduleNudge } from "~/features/availability/components/ScheduleNudge";
 import { useChatContext } from "~/features/chat/ChatProvider";
 import { FriendMenu } from "~/features/friends/components/FriendMenu";
-import { SENDOUQ_ACTIVITY_LABEL } from "~/features/friends/friends-constants";
 import { useClosePopoversOnNavigation } from "~/hooks/useClosePopoversOnNavigation";
 import { useHydrated } from "~/hooks/useHydrated";
 import { useLayoutSize } from "~/hooks/useLayoutSize";
@@ -36,6 +35,7 @@ import {
 	teamPage,
 	userPage,
 } from "~/utils/urls";
+import { focusWithoutPanning } from "~/utils/visual-viewport";
 import { Avatar } from "./Avatar";
 import { EventsList } from "./EventsList";
 import {
@@ -133,7 +133,7 @@ export function MobileNav({ sidebarData }: { sidebarData: SidebarData }) {
 
 	const hasFriendToJoin =
 		sidebarData?.friends.some(
-			(f) => f.subtitle === SENDOUQ_ACTIVITY_LABEL || f.isInJoinableLobby,
+			(f) => f.activityType === "SENDOUQ" || f.activityType === "LOBBY",
 		) ?? false;
 	const unseenFriendRequests = useUnseenFriendRequests(
 		sidebarData?.incomingFriendRequestIds ?? [],
@@ -578,7 +578,9 @@ function YouPanel({
 					className={styles.youPanelUser}
 				>
 					<Avatar user={user} size="sm" />
-					<span className={styles.youPanelUsername}>{user.username}</span>
+					<span className={clsx(styles.youPanelUsername, "truncate")}>
+						{user.username}
+					</span>
 				</Link>
 				{user.team ? (
 					<Link
@@ -640,6 +642,7 @@ function ChatPanel({
 			aria-label={t("front:mobileNav.chat")}
 			className={clsx(styles.menuOverlay, skipAnimation && styles.noAnimation)}
 			onToggle={onToggle}
+			onTouchEnd={focusWithoutPanning}
 		>
 			<div className={styles.panelDialog}>
 				{isOpen ? (

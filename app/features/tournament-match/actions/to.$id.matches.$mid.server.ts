@@ -2,7 +2,7 @@ import * as R from "remeda";
 import { db } from "~/db/sql";
 import * as ChatRepository from "~/features/chat/ChatRepository.server";
 import * as ChatSystemMessage from "~/features/chat/ChatSystemMessage.server";
-import type { PersistedSystemMessageType } from "~/features/chat/chat-types";
+import type { SystemMessageType } from "~/features/chat/chat-types";
 import * as LiveStream from "~/features/live-streams/core/LiveStream";
 import type { StreamAccount } from "~/features/live-streams/live-streams-constants";
 import { notify } from "~/features/notifications/core/notify.server";
@@ -31,6 +31,8 @@ import {
 	tournamentChannel,
 } from "~/features/tournament-bracket/tournament-bracket-utils";
 import * as TournamentMatchRepository from "~/features/tournament-match/TournamentMatchRepository.server";
+import { autoAssignStations } from "~/features/tournament-stations/core/autoAssignStations.server";
+import { requeueReopenedMatch } from "~/features/tournament-stations/core/requeueReopenedMatch.server";
 import { defineAction } from "~/form/define-action.server";
 import { databaseTimestampNow, dateToDatabaseTimestamp } from "~/utils/dates";
 import { invariant } from "~/utils/invariant";
@@ -47,7 +49,11 @@ import { assertUnreachable } from "~/utils/types";
 import { executeRoll } from "../core/executeRoll.server";
 import * as LeagueScheduling from "../core/LeagueScheduling";
 import { resolveMatchMapList } from "../core/mapList.server";
-import { reportScore, requireCanReportScore } from "../core/reportScore.server";
+import {
+	reportScore,
+	requireCanReportScore,
+	requireLeagueSetPlayable,
+} from "../core/reportScore.server";
 import type { FindMatchById } from "../TournamentMatchRepository.server";
 import { tournamentMatchChannel } from "../tournament-match-utils";
 
@@ -75,8 +81,6 @@ export const action = defineAction(
 			match.opponentTwo?.score ?? 0,
 		];
 
-		const mapList = await resolveMatchMapList({ match, tournament });
-
 		let emitMatchUpdate = false;
 		let emitTournamentUpdate = false;
 		// lets broadcast receivers skip revalidating the tournament layout and root loaders
@@ -86,13 +90,14 @@ export const action = defineAction(
 		let rostersChanged = false;
 		let endedDroppedMatchIds: number[] = [];
 		let followingMatchIds: number[] = [];
+		let isReopened = false;
 
 		switch (body._action) {
 			case "REPORT_SCORE": {
 				const reported = await reportScore({
 					match,
 					tournament,
-					mapList,
+					mapList: await resolveMatchMapList({ match, tournament }),
 					user,
 					position: body.position,
 					winnerTeamId: body.winnerTeamId,
@@ -122,7 +127,7 @@ export const action = defineAction(
 			case "SET_ACTIVE_ROSTER": {
 				errorToastIfFalsy(!tournament.everyBracketOver, "Tournament is over");
 				errorToastIfFalsy(
-					tournament.isOrganizer(user) ||
+					tournament.canReportAnyScore(user) ||
 						tournament.teamMemberOfByUser(user)?.id === body.teamId,
 					"Unauthorized",
 				);
@@ -309,6 +314,8 @@ export const action = defineAction(
 				break;
 			}
 			case "BAN_PICK": {
+				requireLeagueSetPlayable({ match, tournament });
+
 				const results =
 					await TournamentMatchRepository.findResultsByMatchId(matchId);
 
@@ -336,6 +343,13 @@ export const action = defineAction(
 
 				const currentPickBanEvents =
 					await TournamentRepository.findPickBanEventsByMatchId(match.id);
+
+				const mapList = await resolveMatchMapList({
+					match,
+					tournament,
+					pickBanEvents: currentPickBanEvents,
+					mapPoolByTeamId: (teamId) => mapPools.get(teamId) ?? [],
+				});
 
 				const turnOfResult = PickBan.turnOf({
 					results,
@@ -550,6 +564,7 @@ export const action = defineAction(
 				emitMatchUpdate = true;
 				emitTournamentUpdate = true;
 				emitStatusUpdate = true;
+				isReopened = true;
 
 				break;
 			}
@@ -562,6 +577,18 @@ export const action = defineAction(
 					body.castAccount === null ||
 						isCastAccountOf(tournament, body.castAccount),
 					"Invalid cast account",
+				);
+				// casting it on another channel would take it off that channel's broadcast without telling anyone there
+				const castElsewhere = body.castAccount
+					? castAccountElsewhere({
+							tournament,
+							matchId: match.id,
+							castAccount: body.castAccount,
+						})
+					: null;
+				errorToastIfFalsy(
+					!castElsewhere,
+					`This match is already cast on ${castElsewhere?.name}. Set it as not casted first to cast it on another channel.`,
 				);
 
 				await TournamentRepository.setMatchAsCasted({
@@ -578,6 +605,10 @@ export const action = defineAction(
 				errorToastIfFalsy(
 					tournament.isOrganizerOrStreamer(user),
 					"Not an organizer or streamer",
+				);
+				errorToastIfFalsy(
+					!tournament.isLan,
+					"LAN matches can't be locked to be casted",
 				);
 				errorToastIfFalsy(
 					isCastAccountOf(tournament, body.castAccount),
@@ -887,6 +918,17 @@ export const action = defineAction(
 
 		clearTournamentDataCache(tournamentId, { keepRosters: !rostersChanged });
 
+		if (isReopened) {
+			await requeueReopenedMatch({
+				tournament: await refreshTournamentCache(tournamentId),
+				matchId: match.id,
+			});
+		}
+
+		if (emitTournamentUpdate) {
+			await autoAssignStations(tournament);
+		}
+
 		// refresh RunningTournaments so the sidebar doesn't show stale matches while the TO delays finalizing
 		if (setIsOver || emitStatusUpdate) {
 			const refreshedTournament = await refreshTournamentCache(tournamentId);
@@ -1010,7 +1052,7 @@ function leagueTeamOfUser(
 
 function sendLeagueChatMessage(
 	match: NonNullable<FindMatchById>,
-	type: PersistedSystemMessageType,
+	type: SystemMessageType,
 	authorUserId: number,
 ) {
 	if (!match.chatRoomId) return;
@@ -1083,7 +1125,7 @@ function matchResultsRoom(
 /** What the match chat reports the pick/ban as, so both teams see who on the picking team acted. */
 function pickBanChatMessageType(
 	actionType: PickBan.TurnOfResult["action"],
-): PersistedSystemMessageType | null {
+): SystemMessageType | null {
 	switch (actionType) {
 		case "PICK":
 		case "PICK_NO_MODE_REPEAT":
@@ -1100,6 +1142,35 @@ function pickBanChatMessageType(
 		default:
 			assertUnreachable(actionType);
 	}
+}
+
+/** The other cast account the match is cast on (or held back for), `null` when none. */
+function castAccountElsewhere({
+	tournament,
+	matchId,
+	castAccount,
+}: {
+	tournament: Tournament;
+	matchId: number;
+	castAccount: StreamAccount;
+}) {
+	const info = tournament.ctx.castedMatchesInfo;
+	const other = [
+		...(info?.castedMatches ?? []),
+		...(info?.lockedMatches ?? []),
+	].find(
+		(entry) =>
+			entry.matchId === matchId &&
+			!LiveStream.isSameAccount(entry, castAccount),
+	);
+	if (!other) return null;
+
+	return {
+		name:
+			(tournament.ctx.castAccounts ?? []).find((account) =>
+				LiveStream.isSameAccount(account, other),
+			)?.name ?? other.account,
+	};
 }
 
 function isCastAccountOf(tournament: Tournament, account: StreamAccount) {

@@ -20,12 +20,12 @@ import { downloadBlob } from "~/utils/download";
 import { muteClipMusic } from "../capture/clip-music";
 import { trimClip } from "../capture/clip-trim";
 import { formatPosition } from "../core/format";
-import { modeLabel, stageLabel } from "../core/labels";
+import { clipTitle, modeLabel, stageLabel } from "../core/labels";
 import { deleteClip, loadClipBlob, type ScannerClip } from "../store/clips";
 import styles from "./ClipDialog.module.css";
 import { ClipTrimBar } from "./ClipTrimBar";
 import { ClipVideo } from "./ClipVideo";
-import { refreshClips } from "./clips-feed";
+import { clipFileName, refreshClips } from "./clips-feed";
 
 export function ClipDialog({
 	clip,
@@ -123,7 +123,7 @@ export function ClipDialog({
 			isDismissable
 			onClose={onClose}
 			className={styles.dialog}
-			heading={`${clip.kills} splats${where ? ` · ${where}` : ""}`}
+			heading={`${clipTitle(clip)}${where ? ` · ${where}` : ""}`}
 		>
 			<div className={styles.body}>
 				{url ? (
@@ -327,13 +327,4 @@ function useClipBlob(id: number): { blob: Blob; url: string } | null {
 		};
 	}, [id]);
 	return loaded;
-}
-
-function clipFileName(clip: ScannerClip): string {
-	const source =
-		clip.source.kind === "vod"
-			? clip.source.name.replace(/\.[^.]+$/, "")
-			: new Date(clip.createdAt).toISOString().slice(0, 10);
-	const at = formatPosition(clip.t).replaceAll(":", "-");
-	return `${source}-${at}-${clip.kills}-splats.mp4`;
 }

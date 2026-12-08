@@ -1,6 +1,7 @@
 import analyzer from "../../../locales/en/analyzer.json";
 import art from "../../../locales/en/art.json";
 import badges from "../../../locales/en/badges.json";
+import broadcast from "../../../locales/en/broadcast.json";
 import builds from "../../../locales/en/builds.json";
 import calendar from "../../../locales/en/calendar.json";
 import common from "../../../locales/en/common.json";
@@ -15,6 +16,7 @@ import lfg from "../../../locales/en/lfg.json";
 import lobbies from "../../../locales/en/lobbies.json";
 import org from "../../../locales/en/org.json";
 import params from "../../../locales/en/params.json";
+import plans from "../../../locales/en/plans.json";
 import q from "../../../locales/en/q.json";
 import schedule from "../../../locales/en/schedule.json";
 import scrims from "../../../locales/en/scrims.json";
@@ -32,6 +34,7 @@ export const resources = {
 		analyzer,
 		art,
 		badges,
+		broadcast,
 		builds,
 		calendar,
 		common,
@@ -46,6 +49,7 @@ export const resources = {
 		lobbies,
 		org,
 		params,
+		plans,
 		q,
 		schedule,
 		scrims,

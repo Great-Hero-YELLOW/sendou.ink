@@ -140,7 +140,7 @@
 .statCollection {
 	display: grid;
 	gap: var(--s-2);
-	grid-template-columns: repeat(auto-fill, 10rem);
+	grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
 	margin-block-start: var(--s-4);
 }
 
@@ -159,6 +159,10 @@
 
 .statCardHighlighted {
 	background-color: var(--color-bg-higher);
+
+	& .statCardAbilityContainer {
+		border-top: var(--border-style-high);
+	}
 }
 
 .statCardTitleAndValueContainer {

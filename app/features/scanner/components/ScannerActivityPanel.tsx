@@ -4,7 +4,7 @@
  * tick cost nothing the rest of the time.
  */
 import clsx from "clsx";
-import { Play, RotateCcw, Square } from "lucide-react";
+import { Play, RadioTower, RotateCcw, Square } from "lucide-react";
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { LinkButton, SendouButton } from "~/components/elements/Button";
@@ -69,6 +69,12 @@ export function ScannerActivityPanel({
 				<Preview stream={activity.stream} />
 			) : null}
 			<StatusBlock activity={activity} />
+			{activity.broadcast?.error ? (
+				<BroadcastLinkError
+					slug={activity.broadcast.slug}
+					error={activity.broadcast.error}
+				/>
+			) : null}
 			{activity.stats ? (
 				<dl className={styles.stats}>
 					<div>
@@ -176,6 +182,19 @@ function StatusBlock({ activity }: { activity: ScannerActivityState }) {
 	return (
 		<div className={clsx(styles.block, "text-lighter")}>
 			Waiting for a game to start…
+		</div>
+	);
+}
+
+/** The followed broadcast shows only when something went wrong with it, the broadcast's dashboard tells the rest. */
+function BroadcastLinkError({ slug, error }: { slug: string; error: string }) {
+	return (
+		<div className={styles.broadcast}>
+			<RadioTower size={16} className={styles.broadcastIcon} />
+			<div className={styles.gameText}>
+				<span className="text-xs font-semi-bold">Broadcast {slug}</span>
+				<span className="text-xxs text-error">{error}</span>
+			</div>
 		</div>
 	);
 }

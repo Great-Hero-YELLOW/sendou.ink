@@ -3,7 +3,9 @@ import * as v from "valibot";
 import { ART_SOURCES } from "~/features/art/art-types";
 import { BADGE } from "~/features/badges/badges-constants";
 import { TIMEZONES } from "~/features/lfg/lfg-constants";
-import { tierListSearchParamsHaveItems } from "~/features/tier-list-maker/tier-list-maker-utils";
+import * as TierList from "~/features/tier-list-maker/core/TierList";
+import { tierListMakerSearchParams } from "~/features/tier-list-maker/tier-list-maker-search-params";
+import { SMALL_TROPHIES_PER_DISPLAY_PAGE } from "~/features/trophies/trophies-constants";
 import {
 	array,
 	badges,
@@ -20,6 +22,7 @@ import {
 	textAreaOptional,
 	textField,
 	toggle,
+	trophies,
 	weaponPool,
 	weaponSelect,
 } from "~/form/fields";
@@ -166,9 +169,9 @@ export const linksSchema = v.object({
 	links: array({
 		label: "labels.urls",
 		min: 1,
-		max: 10,
+		max: USER.LINKS_WIDGET_MAX_LINKS,
 		field: textField({
-			maxLength: 150,
+			maxLength: USER.LINKS_WIDGET_LINK_MAX_LENGTH,
 			validate: "url",
 		}),
 	}),
@@ -183,7 +186,11 @@ export const tierListSchema = v.object({
 		transformValue: pastedTierListUrlToSearchParams,
 		validate: {
 			func: (value) =>
-				tierListSearchParamsHaveItems(pastedTierListUrlToSearchParams(value)),
+				TierList.hasItems(
+					tierListMakerSearchParams.parse(
+						new URLSearchParams(pastedTierListUrlToSearchParams(value)),
+					).state,
+				),
 			message: "forms:errors.tierListUrlIncomplete",
 		},
 	}),
@@ -193,6 +200,23 @@ export const badgesOwnedSchema = v.object({
 	favoriteBadgeIds: badges({
 		label: "labels.profileFavoriteBadges",
 		maxCount: BADGE.SMALL_BADGES_PER_DISPLAY_PAGE + 1,
+	}),
+});
+
+export const trophiesOwnedSchema = v.object({
+	favoriteTrophyIds: trophies({
+		label: "labels.profileFavoriteTrophies",
+		maxCount: SMALL_TROPHIES_PER_DISPLAY_PAGE,
+	}),
+	hiddenTrophyIds: trophies({
+		label: "labels.profileHiddenTrophies",
+	}),
+});
+
+export const trophiesAuthoredSchema = v.object({
+	favoriteTrophyIds: trophies({
+		label: "labels.profileFavoriteTrophies",
+		maxCount: SMALL_TROPHIES_PER_DISPLAY_PAGE,
 	}),
 });
 
@@ -258,6 +282,8 @@ const WIDGET_FORM_SCHEMAS: Record<string, FormObjectSchema> = {
 	art: artSchema,
 	links: linksSchema,
 	"tier-list": tierListSchema,
+	"trophies-owned": trophiesOwnedSchema,
+	"trophies-authored": trophiesAuthoredSchema,
 	"badges-owned": badgesOwnedSchema,
 	"game-badges": gameBadgesSchema,
 	"game-badges-small": gameBadgesSmallSchema,

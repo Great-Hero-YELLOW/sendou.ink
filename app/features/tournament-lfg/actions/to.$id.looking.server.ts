@@ -1,8 +1,8 @@
 import * as ChatSystemMessage from "~/features/chat/ChatSystemMessage.server";
-import * as ShowcaseTournaments from "~/features/front-page/core/ShowcaseTournaments.server";
 import { notify } from "~/features/notifications/core/notify.server";
 import { resolveNotifications } from "~/features/notifications/core/resolve.server";
 import * as TeamEligibility from "~/features/tournament/core/TeamEligibility.server";
+import * as TeamJoin from "~/features/tournament/core/TeamJoin.server";
 import { requireNotBannedByOrganization } from "~/features/tournament/tournament-utils.server";
 import {
 	clearTournamentDataCache,
@@ -40,6 +40,12 @@ export const action = defineAction(
 					tournamentId,
 				);
 			return groups.find((g) => g.members.some((m) => m.id === user.id));
+		};
+
+		const hasSubPost = async (userId: number) => {
+			const subGroups =
+				await TournamentLFGRepository.findSubGroups(tournamentId);
+			return subGroups.some((g) => g.members.some((m) => m.id === userId));
 		};
 
 		// sent once the data cache is cleared, so the pages refetching see the change
@@ -214,7 +220,15 @@ export const action = defineAction(
 				});
 				ChatSystemMessage.notifyRoomsChanged(roomsChangedUserIds);
 
-				await ShowcaseTournaments.refreshCachedTournamentCounts(tournamentId);
+				// the merged team is a registered one, so placeholder groups' members join a team only now
+				await TeamJoin.afterJoined({
+					tournament,
+					userIds: [ownGroup, theirGroup].flatMap((group) =>
+						group.id === surviving && !group.isPlaceholder
+							? []
+							: group.members.map((member) => member.id),
+					),
+				});
 
 				notify({
 					userIds: theirGroup.members.map((m) => m.id),
@@ -304,6 +318,10 @@ export const action = defineAction(
 				break;
 			}
 			case "LEAVE_GROUP": {
+				const ownGroup = await findOwnGroup();
+				if (!ownGroup) return null;
+				requirePermission(ownGroup, "STOP_LOOKING");
+
 				ChatSystemMessage.notifyRoomsChanged(
 					await TournamentLFGRepository.leaveLfg({
 						userId: user.id,
@@ -342,12 +360,10 @@ export const action = defineAction(
 				const team = tournament.teamMemberOfByUser(user);
 				errorToastIfFalsy(!team, "Already on a team");
 
-				const existingSubGroups =
-					await TournamentLFGRepository.findSubGroups(tournamentId);
-				const hasExistingSubPost = existingSubGroups.some((g) =>
-					g.members.some((m) => m.id === user.id),
+				errorToastIfFalsy(
+					!(await hasSubPost(user.id)),
+					"Already have a sub post",
 				);
-				errorToastIfFalsy(!hasExistingSubPost, "Already have a sub post");
 
 				await TournamentLFGRepository.insertSubPost({
 					tournamentId,
@@ -380,12 +396,8 @@ export const action = defineAction(
 					"User is already on a team",
 				);
 
-				const existingSubGroups =
-					await TournamentLFGRepository.findSubGroups(tournamentId);
 				errorToastIfFalsy(
-					!existingSubGroups.some((g) =>
-						g.members.some((m) => m.id === body.userId),
-					),
+					!(await hasSubPost(body.userId)),
 					"User already has a sub post",
 				);
 
@@ -402,6 +414,10 @@ export const action = defineAction(
 				errorToastIfFalsy(
 					user.id === body.userId || tournament.isOrganizer(user),
 					"You can only delete your own sub post",
+				);
+				errorToastIfFalsy(
+					await hasSubPost(body.userId),
+					"No sub post to delete",
 				);
 
 				ChatSystemMessage.notifyRoomsChanged(

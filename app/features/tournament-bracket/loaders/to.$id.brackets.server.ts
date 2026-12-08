@@ -1,5 +1,7 @@
 import { type LoaderFunctionArgs, redirect } from "react-router";
 import { resolveNotifications } from "~/features/notifications/core/resolve.server";
+import type * as MatchStations from "~/features/tournament-stations/core/MatchStations";
+import { tournamentStationsState } from "~/features/tournament-stations/core/tournamentStationsState.server";
 import type { SerializeFrom } from "~/utils/remix";
 import { tournamentDivisionsPage } from "~/utils/urls";
 import type { Bracket } from "../core/Bracket";
@@ -33,8 +35,7 @@ export const loader = async ({ params, request }: LoaderFunctionArgs) => {
 		throw redirect(tournamentDivisionsPage(tournament.ctx.id));
 	}
 
-	const bracketIdx = resolveBracketIdx(
-		tournament,
+	const bracketIdx = tournament.resolveBracketIdx(
 		searchParams.idx,
 		divisionIdx,
 	);
@@ -69,8 +70,27 @@ export const loader = async ({ params, request }: LoaderFunctionArgs) => {
 		teamProgressStatus: tournament.teamMemberOfProgressStatus(user),
 		// the match cards' LIVE badges need these, also not shipped by the layout
 		streams: tournament.streams,
+		matchStations: await resolveMatchStations(tournament, bracket),
 	};
 };
+
+/** Stations the bracket's unfinished matches are queued on (LAN only), for the match cards' station chips. */
+async function resolveMatchStations(
+	tournament: Tournament,
+	bracket: Bracket | null,
+): Promise<Partial<Record<number, MatchStations.MatchStation>>> {
+	if (!bracket || bracket.preview) return {};
+
+	const state = await tournamentStationsState(tournament);
+	if (!state) return {};
+
+	return Object.fromEntries(
+		bracket.data.match.flatMap((match) => {
+			const station = state.stationByMatchId.get(match.id);
+			return station ? [[match.id, station]] : [];
+		}),
+	);
+}
 
 /** Falls back to the selected bracket's division, so a link to one bracket works without naming it. */
 function resolveDivisionIdx(
@@ -92,31 +112,6 @@ function resolveDivisionIdx(
 }
 
 /** Always one with a tab. Without a valid `idx` the first bracket, unless it is over and followed by one the tournament continues in. */
-function resolveBracketIdx(
-	tournament: Tournament,
-	idx: number | null,
-	divisionIdx: number | null,
-) {
-	const visibleBrackets = tournament.visibleBracketsMetaOfDivision(divisionIdx);
-	const isVisible = (bracketIdx: number) =>
-		visibleBrackets.some((bracket) => bracket.idx === bracketIdx);
-
-	if (idx !== null && isVisible(idx)) {
-		return idx;
-	}
-
-	const brackets = tournament.bracketsMetaOfDivision(divisionIdx);
-	const defaultBracket =
-		brackets.length <= 1 ||
-		brackets[1].isUnderground ||
-		!brackets[0].everyMatchOver
-			? brackets[0]
-			: brackets[1];
-
-	return defaultBracket && isVisible(defaultBracket.idx)
-		? defaultBracket.idx
-		: (visibleBrackets[0]?.idx ?? 0);
-}
 
 function resolveGroupId(bracket: Bracket | null, groupId: number | null) {
 	if (!bracket || !showsOneGroupAtATime(bracket)) return null;

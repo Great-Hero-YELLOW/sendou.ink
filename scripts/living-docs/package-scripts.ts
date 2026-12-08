@@ -4,9 +4,9 @@ import * as R from "remeda";
 import { lineOf, parseFile, ROOT } from "./ast.ts";
 
 const PACKAGE_FILE = "package.json";
-/** A repo script a command runs, e.g. `vite-node -c scripts/scanner/vite-node.config.ts scripts/scanner/report.ts`. */
+/** A repo script a command runs, e.g. `vite-node scripts/scanner/report.ts`. */
 const SCRIPT_FILE_REGEX =
-	/\b(?:node|vite-node)\s+(?:-c\s+\S+\s+)?(?:\.\/)?((?:scripts|e2e|app)\/\S+\.ts)\b/;
+	/\b(?:node|vite-node)\s+(?:\.\/)?((?:scripts|e2e|app)\/\S+\.ts)\b/;
 const ENV_ASSIGNMENT_REGEX = /(?:^|\s)([A-Z][A-Z0-9_]*)=("[^"]*"|\S*)/g;
 const CHAINED_SCRIPT_REGEX = /\bpnpm\s+(?:run\s+)?([a-z][\w:-]*)/g;
 const MAX_DESCRIPTION_LENGTH = 160;
@@ -50,10 +50,13 @@ const DESCRIPTIONS: Record<string, string> = {
 	typecheck:
 		"Type checks the app and scripts/ after generating the route types",
 	"typecheck:docs": "Type checks the docs site",
+	"test:unit": "Runs the unit tests",
+	"test:browser": "Runs the browser (Vitest browser mode) tests",
 	"test:unit:browser": "Runs the unit and browser (Vitest browser mode) tests",
 	"test:browser:ui": "Browser tests in Vitest's UI",
 	"test:unit:browser:ui": "Unit and browser tests in Vitest's UI",
-	"test:scanner": "Runs the scanner's fixture tests",
+	"test:heavy":
+		"Runs the tests left out of `checks` and CI: the scanner's fixture suite and every `*.heavy.test.ts`",
 	"test:e2e": "Runs the Playwright e2e tests",
 	"test:e2e:flaky-detect":
 		"Runs every e2e test 10 times, stopping at the first failure",
@@ -64,8 +67,11 @@ const DESCRIPTIONS: Record<string, string> = {
 	"check-unused-translations":
 		"Fails when an English translation key is used nowhere in app/, matched like the `i18n:usage` index but with template literal keys narrowed by the TypeScript types of their interpolated values",
 	checks:
-		"Everything CI checks: lint, unit and browser tests, translations, type checks, knip and the docs build, the read-only ones in parallel. A task isn't done until it passes",
-	"checks:scanner": "`checks` plus the scanner tests",
+		"The checks to run often: lint, unit tests, translations, type check and knip, the read-only ones in parallel. A task isn't done until it passes",
+	"checks:push":
+		"The slow checks left out of `checks`: browser tests and the docs build, run before a push",
+	"checks:all": "`checks` and `checks:push` in one run, everything CI checks",
+	"checks:heavy": "`checks` plus `test:heavy`",
 	seed: "Rebuilds the dev dataset of db.sqlite3",
 	setup:
 		"Seeds the dev database and its images when they are missing, run by `dev`",

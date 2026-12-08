@@ -23,8 +23,26 @@ export interface BaseWeaponStats extends RangeParams {
 	overwrites?: Overwrites;
 	/** Weapon's weight class. "Light/Heavy weapon" */
 	WeaponSpeedType?: "Slow" | "Fast";
-	/** Total frames it takes the weapon to shoot out three times */
+	/** Nozzlenose: frames of pause after each burst of three shots */
 	TripleShotSpanFrame?: number;
+	/** Frames between shots while holding fire (shooters, blasters, dualies, splatlings) */
+	RepeatFrame?: number;
+	/** Frames between shots in the secondary mode (Squeezer, Ballpoint Splatling) */
+	RepeatFrame_Variable?: number;
+	/** Splatling: frames to charge the first ring */
+	ChargeFrame_First?: number;
+	/** Splatling: frames it keeps firing after charging the first ring */
+	MaxShootingFrame_First?: number;
+	/** Splatling: frames it keeps firing after a full charge */
+	MaxShootingFrame_Second?: number;
+	/** Brella shield HP regenerated per frame */
+	CanopyCureHPPerFrame?: number;
+	/** Launched brella shield's damage per hit */
+	CanopyDamage?: number;
+	/** Frames between the launched brella shield's hits */
+	CanopyDamageIntervalFrame?: number;
+	/** Frames without a shield after it's launched or broken */
+	CanopyNakedFrame?: number;
 	/** Amount of frames charge can be held */
 	KeepChargeFullFrame?: number;
 	/** Amount of frames full charge takes */
@@ -197,6 +215,10 @@ export interface SubWeaponParams {
 	DistanceDamage_SplashBlastParam?: Array<DistanceDamage>;
 	/** Damage dealt by direct hit */
 	DirectDamage?: number;
+	/** HP of the placed sub (e.g. Sprinkler), when it doesn't scale with Sub Power Up */
+	ObjectHP?: number;
+	/** How far the sub lands from its thrower on flat ground at 0 AP, absent for a sub put down where the player stands */
+	Reach_ThrowDistance?: number;
 }
 
 type SpecialWeaponParamsObject = (typeof weaponParams)["specialWeapons"];
@@ -236,6 +258,39 @@ export type SpecialWeaponParams = SpecialWeaponParamsObject[SpecialWeaponId] & {
 	Range_BrakeGravity?: number;
 	Range_BrakeToFreeStateFrame?: number;
 	Range_BrakeToFreeVelocityY?: number;
+
+	// Map planner reach params, at 0 AP of Special Power Up (populated by scripts/create-analyzer-json.ts).
+	/** Farthest a thrown special lands from the thrower on flat ground */
+	Reach_ThrowDistance?: number;
+	/** Nearest a thrown special (or Zipcaster's hook) lands from the player */
+	Reach_ThrowMinDistance?: number;
+	/** How far Reefslider rides before it bursts */
+	Reach_TravelDistance?: number;
+	/** Area a placed special covers around where it lands (Big Bubbler's bubble, Tacticooler's serving area…) */
+	Reach_AreaRadius?: number;
+	/** Super Chump's decoys land within an ellipse this far across the throw */
+	Reach_SpreadSideRadius?: number;
+	/** …and this far along it */
+	Reach_SpreadDepthRadius?: number;
+	/** Ink Storm's cloud */
+	Reach_DriftRadius?: number;
+	/** How far Ink Storm's cloud drifts on in the direction it was thrown */
+	Reach_DriftDistance?: number;
+	/** Splattercolor Screen's wall, to each side */
+	Reach_WallHalfWidth?: number;
+	/** How far Splattercolor Screen's wall moves on in the direction it was thrown */
+	Reach_WallDistance?: number;
+	/** Ink Vac's suction */
+	Reach_ConeLength?: number;
+	Reach_ConeStartRadius?: number;
+	Reach_ConeEndRadius?: number;
+	/** Zipcaster's blast where its hook lands, at its full size */
+	Reach_HookBlastRadius?: number;
+	/** …only this much of it after a zip up to Reach_HookBlastShortLength long */
+	Reach_HookBlastShortRate?: number;
+	Reach_HookBlastShortLength?: number;
+	/** …growing to its full size after a zip this long */
+	Reach_HookBlastFullLength?: number;
 };
 
 export type ParamsJson = {
@@ -300,6 +355,8 @@ export interface Damage {
 	type: DamageType;
 	distance?: number | [number, number];
 	shotsToSplat?: number;
+	/** Time from the first hit to the splatting one when holding fire, travel time not included */
+	secondsToSplat?: number;
 	multiShots?: number;
 }
 
@@ -317,6 +374,17 @@ export interface AnalyzedBuild {
 		fullChargeSeconds?: number;
 		speedType: NonNullable<MainWeaponParams["WeaponSpeedType"]> | "Normal";
 		multiShots?: number;
+		shotsPerSecond?: number;
+		shotsPerSecondSecondaryMode?: number;
+		/** Splatling */
+		firstRingChargeSeconds?: number;
+		firstRingFiringSeconds?: number;
+		fullChargeFiringSeconds?: number;
+		brellaCanopyRegenHpPerSecond?: number;
+		brellaCanopyLaunchedDamage?: number;
+		brellaCanopyLaunchedHitIntervalSeconds?: number;
+		/** Time without a shield after it's launched or broken */
+		brellaCanopyReturnSeconds?: number;
 	};
 	stats: {
 		specialPoint: Stat;
@@ -338,6 +406,7 @@ export interface AnalyzedBuild {
 		squidFormInkRecoverySeconds: Stat;
 		humanoidFormInkRecoverySeconds: Stat;
 		runSpeed: Stat;
+		runSpeedHoldingRainmaker: Stat;
 		shootingRunSpeed?: Stat;
 		shootingRunSpeedCharging?: Stat;
 		shootingRunSpeedFullCharge?: Stat;
@@ -353,9 +422,9 @@ export interface AnalyzedBuild {
 		quickRespawnTimeSplattedByRP: Stat;
 		superJumpTimeGroundFrames: Stat;
 		superJumpTimeTotal: Stat;
-		shotSpreadAir?: Stat;
+		shotSpreadAir?: Stat | number;
 		shotSpreadGround?: number;
-		shotAutofireSpreadAir?: Stat;
+		shotAutofireSpreadAir?: Stat | number;
 		shotAutofireSpreadGround?: number;
 		squidSurgeChargeFrames: Stat;
 		squidRollSpeedRetained: Stat;

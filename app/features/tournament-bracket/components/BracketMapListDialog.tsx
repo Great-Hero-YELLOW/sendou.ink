@@ -202,6 +202,12 @@ export function BracketMapListDialog({
 			),
 	);
 	const [isRealtime, setIsRealtime] = React.useState(false);
+	const [isSettingRoundsIndividually, setIsSettingRoundsIndividually] =
+		React.useState(
+			() =>
+				bracket.type === "swiss" &&
+				!roundsShareSettings(Array.from(maps.values())),
+		);
 	const hasPlayableAts = tournament.isLeague && !isRealtime;
 	const [pickBanStyle, setPickBanStyle] = React.useState(
 		Array.from(maps.values()).find((round) => round.pickBan)?.pickBan ??
@@ -223,6 +229,24 @@ export function BracketMapListDialog({
 		data: bracketData,
 		tournamentRoundMapList: maps,
 	});
+
+	const regenerate = (
+		overrides: Partial<
+			Parameters<typeof generateTournamentRoundMaplist>[0]
+		> = {},
+	) =>
+		generateTournamentRoundMaplist({
+			mapCounts,
+			rounds,
+			roundsWithPickBan,
+			pickBanStyle,
+			patterns,
+			countType,
+			pool: tournament.mapPool.dbList,
+			teamsPickMaps: tournament.teamsPrePickMaps,
+			type: bracket.type,
+			...overrides,
+		});
 
 	const roundsWithNames = roundsWithNamesFor({
 		bracketType: bracket.type,
@@ -263,6 +287,9 @@ export function BracketMapListDialog({
 	};
 
 	const validateNoDecreasingCount = () => {
+		// swiss rounds are not a progression, each round's count is the TO's call
+		if (bracket.type === "swiss") return true;
+
 		for (const roundSetCounts of mapCounts.values()) {
 			let roundPreviousValue = 0;
 			for (const [, roundValue] of Array.from(roundSetCounts.entries()).sort(
@@ -322,8 +349,26 @@ export function BracketMapListDialog({
 		tournament.ctx.toSetMapPool.length === 0 &&
 		tournament.ctx.mapPickingStyle === "TO";
 
-	const globalSelections =
+	const isGroupFormat =
 		bracket.type === "round_robin" || bracket.type === "swiss";
+	const globalSelections = isGroupFormat && !isSettingRoundsIndividually;
+
+	const handleSettingRoundsIndividuallyChange = (isSelected: boolean) => {
+		setIsSettingRoundsIndividually(isSelected);
+		if (isSelected || roundsShareSettings(Array.from(maps.values()))) return;
+
+		const firstRound = maps.get(roundsWithNames[0].id);
+		invariant(firstRound, "Expected first round maps to be defined");
+
+		setMaps(
+			regenerate({
+				mapCounts: mapCountsWithGlobalCount(firstRound.count),
+				roundsWithPickBan: firstRound.pickBan
+					? mapCountsWithGlobalPickBanStyle(pickBanStyle)
+					: new Set(),
+			}),
+		);
+	};
 
 	const needsToPickEliminationTeamCount =
 		isEliminationType(bracket.type) && !eliminationTeamCount;
@@ -397,7 +442,7 @@ export function BracketMapListDialog({
 					</div>
 				) : (
 					<>
-						<div className="stack horizontal items-center justify-between">
+						<div className="stack horizontal items-start justify-between">
 							<div className="stack horizontal lg flex-wrap">
 								{isPreparing && isEliminationType(bracket.type) ? (
 									<EliminationTeamCountSelect
@@ -416,17 +461,10 @@ export function BracketMapListDialog({
 											});
 
 											setMaps(
-												generateTournamentRoundMaplist({
+												regenerate({
 													mapCounts:
 														bracket.defaultRoundBestOfs(newBracketData),
-													pool: tournament.mapPool.dbList,
-													teamsPickMaps: tournament.teamsPrePickMaps,
 													rounds: newBracketData.round,
-													type: bracket.type,
-													roundsWithPickBan,
-													pickBanStyle,
-													patterns,
-													countType,
 												}),
 											);
 											setEliminationTeamCount(newCount);
@@ -475,26 +513,29 @@ export function BracketMapListDialog({
 
 											if (!noPickBanSetBeforeOrAfter) {
 												setMaps(
-													generateTournamentRoundMaplist({
-														mapCounts,
-														pool: tournament.mapPool.dbList,
-														teamsPickMaps: tournament.teamsPrePickMaps,
-														rounds,
-														type: bracket.type,
+													regenerate({
 														roundsWithPickBan: newRoundsWithPickBan,
 														pickBanStyle: newPickBanStyle,
-														patterns,
-														countType,
 													}),
 												);
 											}
 										}}
 									/>
 								) : null}
-								{globalSelections ? (
+								{isGroupFormat ? (
 									<GlobalCountTypeSelect
 										defaultValue={countType}
 										onSetCountType={setCountType}
+									/>
+								) : null}
+								{bracket.type === "swiss" ? (
+									<InfoSwitch
+										id="set-rounds-individually"
+										label={t("tournament:mapList.setRoundsIndividually")}
+										info={t("tournament:mapList.setRoundsIndividuallyInfo")}
+										isSelected={isSettingRoundsIndividually}
+										onChange={handleSettingRoundsIndividuallyChange}
+										testId="set-rounds-individually-switch"
 									/>
 								) : null}
 								{tournament.modesIncluded.length > 1 &&
@@ -506,9 +547,13 @@ export function BracketMapListDialog({
 									/>
 								) : null}
 								{tournament.isLeague && !isPreparing ? (
-									<RealtimeSwitch
-										isRealtime={isRealtime}
+									<InfoSwitch
+										id="is-realtime"
+										label={t("tournament:mapList.realtime")}
+										info={t("tournament:mapList.realtimeInfo")}
+										isSelected={isRealtime}
 										onChange={setIsRealtime}
+										testId="realtime-switch"
 									/>
 								) : null}
 							</div>
@@ -518,21 +563,8 @@ export function BracketMapListDialog({
 									size="small"
 									icon={<RefreshCcw />}
 									variant="outlined"
-									onClick={() =>
-										setMaps(
-											generateTournamentRoundMaplist({
-												mapCounts,
-												pool: tournament.mapPool.dbList,
-												teamsPickMaps: tournament.teamsPrePickMaps,
-												rounds,
-												type: bracket.type,
-												roundsWithPickBan,
-												pickBanStyle,
-												patterns,
-												countType,
-											}),
-										)
-									}
+									className={styles.rerollButton}
+									onClick={() => setMaps(regenerate())}
 								>
 									{tournament.teamsPrePickMaps
 										? t("tournament:mapList.rerollModeOrder")
@@ -601,19 +633,7 @@ export function BracketMapListDialog({
 													if (globalSelections) {
 														const newMapCounts =
 															mapCountsWithGlobalCount(newCount);
-														setMaps(
-															generateTournamentRoundMaplist({
-																mapCounts: newMapCounts,
-																pool: tournament.mapPool.dbList,
-																teamsPickMaps: tournament.teamsPrePickMaps,
-																rounds,
-																type: bracket.type,
-																roundsWithPickBan,
-																pickBanStyle,
-																patterns,
-																countType,
-															}),
-														);
+														setMaps(regenerate({ mapCounts: newMapCounts }));
 														return;
 													}
 
@@ -646,16 +666,8 @@ export function BracketMapListDialog({
 														count: newCount,
 													});
 
-													const newMap = generateTournamentRoundMaplist({
+													const newMap = regenerate({
 														mapCounts: newMapCounts,
-														pool: tournament.mapPool.dbList,
-														teamsPickMaps: tournament.teamsPrePickMaps,
-														rounds,
-														type: bracket.type,
-														roundsWithPickBan,
-														pickBanStyle,
-														patterns,
-														countType,
 													}).get(round.id);
 
 													setMaps(new Map(maps).set(round.id, newMap!));
@@ -667,16 +679,8 @@ export function BracketMapListDialog({
 															: new Set<number>();
 
 														setMaps(
-															generateTournamentRoundMaplist({
-																mapCounts,
-																pool: tournament.mapPool.dbList,
-																teamsPickMaps: tournament.teamsPrePickMaps,
-																rounds,
-																type: bracket.type,
+															regenerate({
 																roundsWithPickBan: newRoundsWithPickBan,
-																pickBanStyle,
-																patterns,
-																countType,
 															}),
 														);
 														return;
@@ -691,16 +695,8 @@ export function BracketMapListDialog({
 														newRoundsWithPickBan.delete(round.id);
 													}
 
-													const newMap = generateTournamentRoundMaplist({
-														mapCounts,
-														pool: tournament.mapPool.dbList,
-														teamsPickMaps: tournament.teamsPrePickMaps,
-														rounds,
-														type: bracket.type,
+													const newMap = regenerate({
 														roundsWithPickBan: newRoundsWithPickBan,
-														pickBanStyle,
-														patterns,
-														countType,
 													}).get(round.id);
 
 													setMaps(new Map(maps).set(round.id, newMap!));
@@ -805,6 +801,13 @@ function inferMapCounts({
 	return result;
 }
 
+function roundsShareSettings(rounds: Array<Omit<TournamentRoundMaps, "type">>) {
+	return rounds.every(
+		(round) =>
+			round.count === rounds[0].count && round.pickBan === rounds[0].pickBan,
+	);
+}
+
 function useBracketPreparedMaps(bracketIdx: number) {
 	const prepared = useTournamentPreparedMaps();
 	const tournament = useTournament();
@@ -902,28 +905,34 @@ function EliminationTeamCountSelect({
 	);
 }
 
-function RealtimeSwitch({
-	isRealtime,
+function InfoSwitch({
+	id,
+	label,
+	info,
+	isSelected,
 	onChange,
+	testId,
 }: {
-	isRealtime: boolean;
-	onChange: (isRealtime: boolean) => void;
+	id: string;
+	label: string;
+	info: string;
+	isSelected: boolean;
+	onChange: (isSelected: boolean) => void;
+	testId: string;
 }) {
-	const { t } = useTranslation(["tournament"]);
-
 	return (
 		<div>
 			<div className="stack horizontal xs items-center">
-				<Label htmlFor="is-realtime">{t("tournament:mapList.realtime")}</Label>
+				<Label htmlFor={id}>{label}</Label>
 				<InfoPopover tiny className={styles.infoPopover}>
-					{t("tournament:mapList.realtimeInfo")}
+					{info}
 				</InfoPopover>
 			</div>
 			<SendouSwitch
-				id="is-realtime"
-				isSelected={isRealtime}
+				id={id}
+				isSelected={isSelected}
 				onChange={onChange}
-				data-testid="realtime-switch"
+				data-testid={testId}
 			/>
 		</div>
 	);
@@ -1071,7 +1080,10 @@ function RoundMapList({
 				>
 					<Minus />
 				</button>
-				<div className={clsx(styles.roundButton, styles.roundButtonNumber)}>
+				<div
+					className={clsx(styles.roundButton, styles.roundButtonNumber)}
+					data-testid="round-map-count"
+				>
 					{maps.count}
 				</div>
 				<button

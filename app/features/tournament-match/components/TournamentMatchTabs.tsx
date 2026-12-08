@@ -3,6 +3,7 @@ import {
 	resolveTimelineScoreboard,
 	resolveTimelineWeapons,
 } from "~/components/match-page/ingested-scoreboard";
+import { MatchNotesTab } from "~/components/match-page/MatchNotesTab";
 import { MatchResultTab } from "~/components/match-page/MatchResultTab";
 import { MatchRosterTab } from "~/components/match-page/MatchRosterTab";
 import { MatchTabs, TAB_KEYS } from "~/components/match-page/MatchTabs";
@@ -37,6 +38,7 @@ export function TournamentMatchTabs({
 		teams: [teamOne, teamTwo],
 		scores,
 		tabs,
+		currentMap,
 		turnOfResult,
 		isPickBanStep,
 	} = useMatch();
@@ -84,18 +86,6 @@ export function TournamentMatchTabs({
 				data.schedule.phase === "UNSCHEDULED" ? TAB_KEYS.SCHEDULE : undefined
 			}
 		>
-			{tabs.includes(TAB_KEYS.RESULT) ? (
-				<MatchResultTab
-					teams={resolveTimelineTeams(opponentOneId, opponentTwoId, tournament)}
-					score={{
-						alpha: scores[0],
-						bravo: scores[1],
-					}}
-					maps={timelineMaps}
-					pickBanRowsBySlot={pickBanData?.rowsBySlot}
-					isOngoing={!data.matchIsOver && data.results.length > 0}
-				/>
-			) : null}
 			<TournamentMatchRosterTab data={data} />
 			{tabs.includes(TAB_KEYS.SCHEDULE) ? (
 				<TournamentMatchScheduleTab data={data} />
@@ -112,8 +102,23 @@ export function TournamentMatchTabs({
 					<TournamentMatchActionTab data={data} ownTeamId={userTeamId} />
 				)
 			) : null}
+			{tabs.includes(TAB_KEYS.NOTES) && currentMap ? (
+				<MatchNotesTab stageId={currentMap.stageId} />
+			) : null}
 			{tabs.includes(TAB_KEYS.ADMIN) ? (
 				<TournamentMatchAdminTab data={data} />
+			) : null}
+			{tabs.includes(TAB_KEYS.RESULT) ? (
+				<MatchResultTab
+					teams={resolveTimelineTeams(opponentOneId, opponentTwoId, tournament)}
+					score={{
+						alpha: scores[0],
+						bravo: scores[1],
+					}}
+					maps={timelineMaps}
+					pickBanRowsBySlot={pickBanData?.rowsBySlot}
+					isOngoing={!data.matchIsOver && data.results.length > 0}
+				/>
 			) : null}
 		</MatchTabs>
 	);
@@ -153,7 +158,7 @@ function resolveTimelineMaps(
 		participants
 			.filter((p) => p.tournamentTeamId === tournamentTeamId)
 			.map((p) => playerById.get(p.userId))
-			.filter((u): u is NonNullable<typeof u> => u != null)
+			.filter((u): u is NonNullable<typeof u> => u !== undefined)
 			.map((u) => ({
 				id: u.id,
 				username: u.username,
@@ -203,7 +208,7 @@ function resolveTimelineMaps(
 			weapons: hasAnyWeapon
 				? { alpha: alphaWeapons, bravo: bravoWeapons }
 				: undefined,
-			ko: result.ko != null ? Boolean(result.ko) : undefined,
+			ko: result.ko !== null ? Boolean(result.ko) : undefined,
 			scoreboard: resolveTimelineScoreboard(
 				ingestedScoreboard?.data,
 				alphaIsWinner,
@@ -373,7 +378,7 @@ function TournamentMatchRosterTab({
 		if (team.memberUserIds.length <= tournament.minMembersPerTeam) return false;
 
 		const isMemberOfTeam = user ? team.memberUserIds.includes(user.id) : false;
-		return isMemberOfTeam || tournament.isOrganizer(user);
+		return isMemberOfTeam || tournament.canReportAnyScore(user);
 	}
 
 	function needsActiveRosterSelection(team: MatchPageTeam) {

@@ -1,4 +1,4 @@
-import { differenceInMinutes } from "date-fns";
+import { differenceInMinutes, sub } from "date-fns";
 import * as R from "remeda";
 import { AVAILABILITY } from "~/features/availability/availability-constants";
 import type { TimeRange } from "~/features/availability/availability-types";
@@ -7,8 +7,15 @@ import {
 	dateToDatabaseTimestamp,
 } from "~/utils/dates";
 import * as Scrim from "./core/Scrim";
-import { LUTI_DIVS } from "./scrims-constants";
+import { LUTI_DIVS, SCRIM } from "./scrims-constants";
 import type { LutiDiv, ScrimPost } from "./scrims-types";
+
+/** Database timestamp of the earliest start a post can have and still be listed. */
+export function listedPostsCutoff() {
+	return dateToDatabaseTimestamp(
+		sub(new Date(), { hours: SCRIM.LISTED_HOURS_AFTER_START }),
+	);
+}
 
 export const getPostRequestCensor =
 	(userId: number) =>
@@ -102,6 +109,30 @@ export function requestStarts({
 	const upcoming = starts.filter((startsAt) => startsAt >= now);
 
 	return upcoming.length > 0 ? upcoming : starts;
+}
+
+/** Start and flexibility of a post listed again: its own when it hasn't started yet, else cut down to the first start still ahead (its flexibility dropped when that is the last one). Null when no start is left. */
+export function relistedTimes({
+	post,
+	now,
+}: {
+	post: Pick<ScrimPost, "startsAt" | "rangeEndsAt">;
+	now: number;
+}): Pick<ScrimPost, "startsAt" | "rangeEndsAt"> | null {
+	if (post.startsAt >= now) {
+		return { startsAt: post.startsAt, rangeEndsAt: post.rangeEndsAt };
+	}
+	if (!post.rangeEndsAt) return null;
+
+	const firstUpcoming = requestStarts({ post, now }).find(
+		(startsAt) => startsAt >= now,
+	);
+	if (firstUpcoming === undefined) return null;
+
+	return {
+		startsAt: firstUpcoming,
+		rangeEndsAt: firstUpcoming < post.rangeEndsAt ? post.rangeEndsAt : null,
+	};
 }
 
 /** The whole span the scrim could take up: earliest start still on offer to the end of a scrim from the latest one. */

@@ -1,9 +1,10 @@
 /**
  * The settings popover, opened from ⚙ on the landing and the live header:
- * the upload, clip and GPU toggles, the retention notes, and the debug tools
+ * the upload, clip, game sound and GPU toggles, the retention notes, and the debug tools
  * (enabling debug mode, saving the live frame, the montage link in development). The source lives on the landing's Live card, the one place
  * it must be right.
  */
+import { millisecondsInDay } from "date-fns/constants";
 import { Bug, Camera, Settings } from "lucide-react";
 import { Link } from "react-router";
 import { SendouButton } from "~/components/elements/Button";
@@ -15,14 +16,16 @@ import { SendouPopover } from "~/components/elements/Popover";
 import { SendouSwitch } from "~/components/elements/Switch";
 import { useSearchParam } from "~/modules/search-params/hooks";
 import { SCANNER_PAGE } from "~/utils/urls";
-import { MAX_SESSIONS } from "../core/sessions";
+import { MAX_SESSIONS, SESSION_MAX_AGE_MS } from "../core/sessions";
 import { scannerSearchParams } from "../scanner-search-params";
 import { LIVE_CLIPS_MAX_BYTES, MAX_HISTORY_CLIPS } from "../store/clips";
 import { FRAME_MAX_AGE_MS, MAX_FRAME_BYTES } from "../store/frames";
 import styles from "./SettingsPopover.module.css";
 import {
 	AUDIO_OFFSET_LIMIT_MS,
+	type AudioSource,
 	CLIP_MIN_KILLS_OPTIONS,
+	canPlaySourceAudio,
 	updateSettings,
 	useScannerSettings,
 } from "./settings";
@@ -45,6 +48,7 @@ export function SettingsPopover({
 	const showDevLinks = process.env.NODE_ENV === "development";
 	const showSaveFrame = debug && onSaveFrame !== undefined;
 	const gpuSupported = "gpu" in navigator;
+	const sourceAudioPlayable = canPlaySourceAudio(settings.audioSource);
 
 	return (
 		<SendouPopover
@@ -82,12 +86,44 @@ export function SettingsPopover({
 					</SendouSwitch>
 					<SendouSwitch
 						size="small"
+						isSelected={sourceAudioPlayable && settings.playSourceAudio}
+						isDisabled={!sourceAudioPlayable}
+						onChange={(playSourceAudio) => updateSettings({ playSourceAudio })}
+					>
+						{playSourceAudioLabel(settings.audioSource)}
+					</SendouSwitch>
+					{sourceAudioPlayable && settings.playSourceAudio ? (
+						<div className={styles.row}>
+							<label
+								className={styles.rowLabel}
+								htmlFor="scanner-source-audio-volume"
+							>
+								Game sound volume
+							</label>
+							<input
+								id="scanner-source-audio-volume"
+								type="range"
+								className={styles.range}
+								min={0}
+								max={100}
+								step={1}
+								value={Math.round(settings.sourceAudioVolume * 100)}
+								onChange={(e) =>
+									updateSettings({
+										sourceAudioVolume: e.target.valueAsNumber / 100,
+									})
+								}
+							/>
+						</div>
+					) : null}
+					<SendouSwitch
+						size="small"
 						isSelected={gpuSupported && settings.webgpu}
 						isDisabled={!gpuSupported}
 						onChange={(webgpu) => updateSettings({ webgpu })}
 					>
 						{gpuSupported
-							? "Use the graphics card (faster scans)"
+							? "Use the graphics card"
 							: "Use the graphics card (not supported by this browser)"}
 					</SendouSwitch>
 					<div className={styles.row}>
@@ -145,10 +181,11 @@ export function SettingsPopover({
 					{LIVE_CLIPS_MAX_BYTES / 1_000_000_000} GB: the lowest-scoring go
 					first.
 					<br />
-					Sessions: last 30 days or {MAX_SESSIONS} sessions.
+					Sessions: last {SESSION_MAX_AGE_MS / millisecondsInDay} days or{" "}
+					{MAX_SESSIONS} sessions.
 					<br />
-					Game data frames: last {FRAME_MAX_AGE_MS / (24 * 60 * 60 * 1000)}{" "}
-					days, up to {MAX_FRAME_BYTES / (1024 * 1024)} MB.
+					Game data frames: last {FRAME_MAX_AGE_MS / millisecondsInDay} days, up
+					to {MAX_FRAME_BYTES / (1024 * 1024)} MB.
 				</p>
 				{!debug || showSaveFrame || showDevLinks ? (
 					<section className={styles.section}>
@@ -190,6 +227,15 @@ export function SettingsPopover({
 			</div>
 		</SendouPopover>
 	);
+}
+
+function playSourceAudioLabel(source: AudioSource): string {
+	if (source === "desktop") {
+		return "Play the game sound here (not with desktop audio)";
+	}
+	if (source === "off")
+		return "Play the game sound here (pick an audio source first)";
+	return "Play the game sound here";
 }
 
 /** `2026-09-16 19:02` — the session's start as the matches CSV's source */

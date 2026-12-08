@@ -4,13 +4,17 @@
  * bg + white text vs the mid-brightness thumbnail), OCR'd as one line and
  * snapped against every language's mode × stage combos (core/localized.ts).
  * The Latin atlases carry no kana, so a band that doesn't snap is read again
- * with the Japanese ones and the better snap wins. The lobby's parenthetical
- * ("(Series)", "(Open)") is set smaller than the rest of the tag, so it is
- * also read with the lobby glyphs scaled down to its size.
+ * with the Japanese ones and the better snap wins. A line whose pair doesn't
+ * snap is snapped as its mode and stage apart: a stage the atlas can't read
+ * (the kanji of a JA name like ナメロウ金属) then costs only the stage, and a
+ * JA line is read again with a stage atlas that carries kanji. The
+ * lobby's parenthetical ("(Series)", "(Open)") is set smaller than the rest of
+ * the tag, so it is also read with the lobby glyphs scaled down to its size.
  */
 import type { ModeShort, StageId } from "~/modules/in-game-lists/types";
 import type { ScannerLobby } from "../../../scanner-types";
-import { getCV, type Mat } from "../../cv";
+import * as Decisions from "../../decisions";
+import * as FieldScores from "../../field-scores";
 import {
 	type GlyphSet,
 	type RecognizedChar,
@@ -18,8 +22,13 @@ import {
 	recognizeTextSteps,
 	scaleGlyphSet,
 } from "../../glyphs";
-import { copyRoi } from "../../image";
-import { ALL_LOBBY_ENTRIES, MODE_STAGE_COMBOS } from "../../localized";
+import { cropRoi, type Image } from "../../image";
+import {
+	ALL_LOBBY_ENTRIES,
+	ALL_MODE_ENTRIES,
+	ALL_STAGE_ENTRIES,
+	MODE_STAGE_COMBOS,
+} from "../../localized";
 import { all, done, type MatchSteps } from "../../match-steps";
 import { closestBy } from "../../text";
 import { HEADER_LINE_BAND, HEADER_LOBBY_BAND } from "./rois";
@@ -29,19 +38,23 @@ export interface HeaderGlyphs {
 	line: GlyphSet;
 	lobbyJa?: GlyphSet | null;
 	lineJa?: GlyphSet | null;
+	/** JA stage kana and kanji, for the stage of a JA line whose pair doesn't snap */
+	stageJa?: GlyphSet | null;
 }
 
 export interface ParsedHeader {
 	lobby: ScannerLobby | null;
 	mode: ModeShort | null;
 	stage: StageId | null;
-	/** min of the closed-set match scores that were attempted */
-	confidence: number;
+	/** the closed-set match score of each line: the lobby's, and the mode and stage's */
+	scores: FieldScores.FieldScores;
 	debug: {
 		lobbyReading: string;
 		lineReading: string;
 		lobbyScore: number;
 		lineScore: number;
+		/** the JA stage atlas's read of the line, when it ran */
+		stageReading?: string;
 	};
 }
 
@@ -66,7 +79,7 @@ const TAG_RECOGNIZE_OPTIONS: RecognizeOptions = {
  * dark photo edge can fake a short run first); zero-width when no tag.
  */
 function tagExtent(
-	crop: Mat,
+	crop: Image,
 	darkMax: number,
 	maxLeadIn: number,
 	columnFraction: number,
@@ -120,7 +133,7 @@ export interface TagBandOptions extends RecognizeOptions {
 
 /** OCR one header band: trim to the black-tag extent, recognize as a single line. */
 export function* readTagBandSteps(
-	gray: Mat,
+	gray: Image,
 	band: { x: number; y: number; w: number; h: number },
 	glyphs: GlyphSet,
 	options: TagBandOptions = {},
@@ -139,12 +152,12 @@ export function* readTagBandSteps(
 
 /** `readTagBandSteps` that also hands the trimmed band and its recognized glyphs to `inspect` before the band is freed. */
 export function* readTagBandGlyphsSteps<T>(
-	gray: Mat,
+	gray: Image,
 	band: { x: number; y: number; w: number; h: number },
 	glyphs: GlyphSet,
 	options: TagBandOptions,
 	speculative: boolean,
-	inspect: (trimmed: Mat, chars: readonly RecognizedChar[]) => T,
+	inspect: (trimmed: Image, chars: readonly RecognizedChar[]) => T,
 ): MatchSteps<{ text: string; inspected: T | null }> {
 	const trimmed = trimTagBand(gray, band, options);
 	if (!trimmed) return { text: "", inspected: null };
@@ -155,7 +168,6 @@ export function* readTagBandGlyphsSteps<T>(
 		speculative,
 	);
 	const inspected = inspect(trimmed, result.chars);
-	trimmed.delete();
 	return { text: result.text.trim(), inspected };
 }
 
@@ -165,7 +177,7 @@ export function* readTagBandGlyphsSteps<T>(
  * downscaled read from it on.
  */
 function* readLobbyBandSteps(
-	gray: Mat,
+	gray: Image,
 	glyphs: GlyphSet,
 	speculative: boolean,
 ): MatchSteps<string[]> {
@@ -180,7 +192,6 @@ function* readLobbyBandSteps(
 			speculative,
 		),
 	]);
-	trimmed.delete();
 	const joined = (chars: RecognizedChar[]) => chars.map((c) => c.char).join("");
 	const splits = small.chars.flatMap((paren, i) =>
 		paren.char === "("
@@ -193,32 +204,25 @@ function* readLobbyBandSteps(
 }
 
 function trimTagBand(
-	gray: Mat,
+	gray: Image,
 	band: { x: number; y: number; w: number; h: number },
 	options: TagBandOptions,
-): Mat | null {
-	const crop = copyRoi(gray, band);
+): Image | null {
+	const crop = cropRoi(gray, band);
 	const { start, end } = tagExtent(
 		crop,
 		options.tagDarkMax ?? TAG_DARK_MAX,
 		options.tagLeadInMax ?? TAG_GAP_TOLERANCE,
 		options.tagColumnFraction ?? TAG_COLUMN_FRACTION,
 	);
-	if (end - start < 12) {
-		crop.delete();
+	if (Decisions.below("scoreboard/header:tagMinWidth", end - start, 12)) {
 		return null;
 	}
-	const cv = getCV();
-	const view = crop.roi(new cv.Rect(start, 0, end - start, crop.rows));
-	const trimmed = new cv.Mat();
-	view.copyTo(trimmed);
-	view.delete();
-	crop.delete();
-	return trimmed;
+	return cropRoi(crop, { x: start, y: 0, w: end - start, h: crop.rows });
 }
 
 export function* parseHeaderSteps(
-	gray: Mat,
+	gray: Image,
 	glyphs: HeaderGlyphs,
 	speculative = false,
 ): MatchSteps<ParsedHeader> {
@@ -241,10 +245,14 @@ export function* parseHeaderSteps(
 	}
 	const latinLineMatch = snapLine(latinLine);
 
-	const unsnapped = (match: { score: number } | null) =>
-		(match?.score ?? 0) < MIN_MATCH_SCORE;
+	const unsnapped = (match: { score: number } | null, site: string) =>
+		Decisions.below(
+			`scoreboard/header:MIN_MATCH_SCORE#${site}`,
+			match?.score ?? 0,
+			MIN_MATCH_SCORE,
+		);
 	const [jaLobby, jaLine] = yield* all([
-		glyphs.lobbyJa && unsnapped(latinLobbyMatch)
+		glyphs.lobbyJa && unsnapped(latinLobbyMatch, "latinLobby")
 			? readTagBandSteps(
 					gray,
 					HEADER_LOBBY_BAND,
@@ -253,7 +261,7 @@ export function* parseHeaderSteps(
 					speculative,
 				)
 			: done(""),
-		glyphs.lineJa && unsnapped(latinLineMatch)
+		glyphs.lineJa && unsnapped(latinLineMatch, "latinLine")
 			? readTagBandSteps(gray, HEADER_LINE_BAND, glyphs.lineJa, {}, speculative)
 			: done(""),
 	]);
@@ -268,27 +276,110 @@ export function* parseHeaderSteps(
 	const lineMatch = jaLineWins ? jaLineMatch : latinLineMatch;
 
 	const lobby =
-		lobbyMatch && lobbyMatch.score >= MIN_MATCH_SCORE
+		lobbyMatch &&
+		Decisions.atLeast(
+			"scoreboard/header:MIN_MATCH_SCORE#lobby",
+			lobbyMatch.score,
+			MIN_MATCH_SCORE,
+		)
 			? lobbyMatch.entry.lobby
 			: null;
 	let mode: ModeShort | null = null;
 	let stage: StageId | null = null;
-	if (lineMatch && lineMatch.score >= MIN_MATCH_SCORE) {
+	let lineScore = lineMatch?.score ?? 0;
+	let stageReading: string | undefined;
+	if (
+		lineMatch &&
+		Decisions.atLeast(
+			"scoreboard/header:MIN_MATCH_SCORE#line",
+			lineMatch.score,
+			MIN_MATCH_SCORE,
+		)
+	) {
 		mode = lineMatch.entry.mode;
 		stage = lineMatch.entry.stageId;
+	} else {
+		const parts = snapLineParts(lineReading);
+		if (
+			parts &&
+			Decisions.atLeast(
+				"scoreboard/header:MIN_MATCH_SCORE#lineMode",
+				parts.mode.score,
+				MIN_MATCH_SCORE,
+			)
+		) {
+			mode = parts.mode.entry.mode;
+			lineScore = parts.mode.score;
+			if (jaLineWins && glyphs.stageJa) {
+				stageReading = yield* readTagBandSteps(
+					gray,
+					HEADER_LINE_BAND,
+					glyphs.stageJa,
+					{},
+					speculative,
+				);
+			}
+			const kanjiStage = stageReading
+				? snapStage(stageReading.split(" ").at(-1)!)
+				: null;
+			const stageMatch =
+				(kanjiStage?.score ?? 0) > (parts.stage?.score ?? 0)
+					? kanjiStage
+					: parts.stage;
+			if (
+				stageMatch &&
+				Decisions.atLeast(
+					"scoreboard/header:MIN_MATCH_SCORE#lineStage",
+					stageMatch.score,
+					MIN_MATCH_SCORE,
+				)
+			) {
+				stage = stageMatch.entry.stageId;
+				lineScore = Math.min(lineScore, stageMatch.score);
+			}
+		}
 	}
 
-	const attempted = [lobbyMatch?.score ?? 0, lineMatch?.score ?? 0];
 	return {
 		lobby,
 		mode,
 		stage,
-		confidence: Math.min(...attempted),
+		scores: FieldScores.of({
+			lobby: lobbyMatch?.score ?? 0,
+			"mode,stage": lineScore,
+		}),
 		debug: {
 			lobbyReading,
 			lineReading,
 			lobbyScore: lobbyMatch?.score ?? 0,
 			lineScore: lineMatch?.score ?? 0,
+			stageReading,
 		},
 	};
+}
+
+/**
+ * The line's best split at a space into a mode and a stage, each snapped on
+ * its own; null for a line without a space.
+ */
+function snapLineParts(reading: string) {
+	const words = reading.split(" ");
+	let best: {
+		mode: NonNullable<ReturnType<typeof snapMode>>;
+		stage: ReturnType<typeof snapStage>;
+	} | null = null;
+	for (let i = 1; i < words.length; i++) {
+		const mode = snapMode(words.slice(0, i).join(" "));
+		if (!mode || mode.score <= (best?.mode.score ?? 0)) continue;
+		best = { mode, stage: snapStage(words.slice(i).join(" ")) };
+	}
+	return best;
+}
+
+function snapMode(reading: string) {
+	return closestBy(reading, ALL_MODE_ENTRIES, (e) => e.text);
+}
+
+function snapStage(reading: string) {
+	return closestBy(reading, ALL_STAGE_ENTRIES, (e) => e.text);
 }

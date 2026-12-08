@@ -1,3 +1,5 @@
+import { TZDate } from "@date-fns/tz";
+import clsx from "clsx";
 import {
 	ChartNoAxesColumn,
 	Link as LinkIcon,
@@ -37,6 +39,7 @@ import {
 	tournamentOrganizationStatsPage,
 } from "~/features/tournament-organization/tournament-organization-urls";
 import { SendouForm } from "~/form/SendouForm";
+import { useUserIntlPreference } from "~/hooks/intl/useUserIntlPreference";
 import { useSearchParamPagination } from "~/hooks/useSearchParamPagination";
 import { useHasPermission, useHasRole } from "~/modules/permissions/hooks";
 import { databaseTimestampNow, databaseTimestampToDate } from "~/utils/dates";
@@ -151,7 +154,7 @@ function LogoHeader() {
 				url={data.organization.avatarUrl ?? undefined}
 				loading="eager"
 			/>
-			<div className="stack sm">
+			<div className={clsx("stack sm", styles.logoHeaderText)}>
 				<div className="text-xl font-bold">{data.organization.name}</div>
 				{canEditOrganization || currentMember ? (
 					<div className="stack horizontal sm items-start">
@@ -512,6 +515,7 @@ function SeriesButton({
 		<LinkButton
 			variant="minimal"
 			size="small"
+			preventScrollReset
 			to={tournamentOrganizationPage({
 				organizationSlug: data.organization.slug,
 				seriesId,
@@ -531,14 +535,18 @@ function EventsList({
 }) {
 	const { t } = useTranslation(["org"]);
 	const data = useLoaderData<typeof loader>();
+	const { timeZone } = useUserIntlPreference();
 
 	const now = databaseTimestampNow();
 
+	const startMonth = (startsAt: number) =>
+		(timeZone
+			? new TZDate(startsAt * 1000, timeZone)
+			: databaseTimestampToDate(startsAt)
+		).getMonth();
+
 	const events = filteredByMonth
-		? data.events.filter(
-				(event) =>
-					databaseTimestampToDate(event.startsAt).getMonth() === data.month,
-			)
+		? data.events.filter((event) => startMonth(event.startsAt) === data.month)
 		: data.events;
 	const pastEvents = events.filter((event) => event.startsAt < now);
 	const upcomingEvents = events.filter((event) => event.startsAt >= now);
@@ -594,7 +602,7 @@ function EventInfo({
 						height={38}
 					/>
 				) : null}
-				<div>
+				<div className={styles.eventName}>
 					<div>{event.name}</div>
 					<LocaleTime
 						date={event.startsAt}
@@ -635,7 +643,12 @@ function EventWinners({
 		<div className="stack md">
 			{winners.map((winner) => (
 				<div key={winner.id} className="stack xs">
-					<div className="stack horizontal sm items-center font-semi-bold">
+					<div
+						className={clsx(
+							styles.eventWinnerName,
+							"stack horizontal sm items-center font-semi-bold",
+						)}
+					>
 						<Placement placement={1} size={24} />
 						{winner.avatarUrl ? (
 							<img

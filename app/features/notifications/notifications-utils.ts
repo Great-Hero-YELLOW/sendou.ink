@@ -10,6 +10,7 @@ import {
 	EVENTS_PAGE,
 	FRIENDS_PAGE,
 	lobbyPage,
+	MATCH_PROFILE_PAGE,
 	NEW_TROPHY_PAGE,
 	PLUS_VOTING_PAGE,
 	SENDOUQ_PAGE,
@@ -70,6 +71,7 @@ export const notificationNavIcon = (type: Notification["type"]) => {
 		case "COMMISSIONS_CLOSED":
 			return "art";
 		case "TO_ADDED_TO_TEAM":
+		case "TO_TEAM_MEMBER_LEFT":
 		case "TO_BRACKET_STARTED":
 		case "TO_CHECK_IN_OPENED":
 		case "TO_TEST_CREATED":
@@ -78,12 +80,15 @@ export const notificationNavIcon = (type: Notification["type"]) => {
 		case "TO_LEAGUE_TIMES_PROPOSED":
 		case "TO_LEAGUE_MATCH_SCHEDULED":
 		case "TO_LEAGUE_MATCH_STARTING_SOON":
+		case "TO_MATCH_STATION_ASSIGNED":
+		case "TO_MATCH_STATION_MOVED":
 			return "medal";
 		case "SCRIM_NEW_REQUEST":
 		case "SCRIM_SCHEDULED":
 		case "SCRIM_CANCELED":
 		case "SCRIM_STARTING_SOON":
 		case "SCRIM_AUTO_DELETED":
+		case "SCRIM_RELISTED":
 			return "scrims";
 		case "FRIEND_REQUEST_RECEIVED":
 			return "sendou_love";
@@ -93,6 +98,8 @@ export const notificationNavIcon = (type: Notification["type"]) => {
 			return "calendar";
 		case "CHAT_MENTION":
 			return "u";
+		case "NO_SCREEN_REENABLE":
+			return "settings";
 		case "LOBBY_CHECK_IN_OPENED":
 		case "LOBBY_STARTED":
 		case "LOBBY_PROMOTED":
@@ -156,9 +163,11 @@ export const notificationLink = (
 			});
 		case "TO_TEST_CREATED":
 		case "TO_CHECK_IN_OPENED":
+		case "TO_TEAM_MEMBER_LEFT":
 			return tournamentRegisterPage(notification.meta.tournamentId);
 		case "SCRIM_NEW_REQUEST":
-		case "SCRIM_AUTO_DELETED": {
+		case "SCRIM_AUTO_DELETED":
+		case "SCRIM_RELISTED": {
 			return scrimsPage();
 		}
 		case "SCRIM_CANCELED":
@@ -172,13 +181,18 @@ export const notificationLink = (
 		case "FRIEND_REQUEST_RECEIVED": {
 			return FRIENDS_PAGE;
 		}
+		case "NO_SCREEN_REENABLE": {
+			return MATCH_PROFILE_PAGE;
+		}
 		case "TO_LIKE_RECEIVED":
 		case "TO_LIKE_ACCEPTED": {
 			return tournamentSubsPage(notification.meta.tournamentId);
 		}
 		case "TO_LEAGUE_TIMES_PROPOSED":
 		case "TO_LEAGUE_MATCH_SCHEDULED":
-		case "TO_LEAGUE_MATCH_STARTING_SOON": {
+		case "TO_LEAGUE_MATCH_STARTING_SOON":
+		case "TO_MATCH_STATION_ASSIGNED":
+		case "TO_MATCH_STATION_MOVED": {
 			return tournamentMatchPage({
 				tournamentId: notification.meta.tournamentId,
 				matchId: notification.meta.matchId,
@@ -220,7 +234,7 @@ export function isPushServiceEndpoint(endpoint: string) {
 	}
 
 	if (url.protocol !== "https:" || url.port !== "") return false;
-	// web-push connects via legacy url.parse which truncates hosts at chars like ; { ` that WHATWG URL keeps
+	// push services only use plain DNS hostnames
 	if (!STRICT_HOSTNAME_REGEX.test(url.hostname)) return false;
 
 	return (

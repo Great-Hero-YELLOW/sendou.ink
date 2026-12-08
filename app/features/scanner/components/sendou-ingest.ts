@@ -5,15 +5,18 @@
  * the tournament/match. The unit of accounting is one ScannerMatch
  * (core/match-builder.ts) — every live source event's IndexedDB record tracks
  * its outcome (the `send` status the match cards display) — while
- * the unit of transport is a request of up to `MAX_MATCHES_PER_REQUEST`.
+ * the unit of transport is a request of up to `MAX_INGEST_MATCHES_PER_REQUEST`.
  * Resends are safe: sendou.ink dedupes by content hash, merges partials, and
  * scoreboards are first-ingest-wins.
  */
 
 import * as R from "remeda";
-import type { IngestResponse } from "~/features/scanner-ingest/scanner-ingest-schemas";
-import { SCOREBOARD_EVENT_TYPES } from "../core/detectors/registry";
-import type { DetectedEvent } from "../core/detectors/types";
+import {
+	type IngestResponse,
+	MAX_INGEST_MATCHES_PER_REQUEST,
+} from "~/features/scanner-ingest/scanner-ingest-schemas";
+import type { DetectedEvent } from "../core/events";
+import { isScoreboardEvent } from "../core/events";
 import type { BuiltMatch } from "../core/match-builder";
 import { ingestSkipReasons } from "../core/match-builder";
 import type { ScannerMatch } from "../core/scanner-match";
@@ -21,9 +24,6 @@ import type { SendStatus } from "../store/events";
 import type { ScanEvent } from "./session-data";
 
 const INGEST_URL = "/ingest";
-
-/** /ingest accepts at most 50 matches per request (mirrors the server cap) */
-const MAX_MATCHES_PER_REQUEST = 50;
 
 /**
  * Retry delays after each send in a row that didn't land: a live send usually
@@ -45,11 +45,6 @@ const STALE_SENDING_MS = 2 * INGEST_TIMEOUT_MS;
 
 /** Browsers refuse keepalive requests over 64 KiB; bigger ones go out without it. */
 const KEEPALIVE_MAX_BODY_BYTES = 64 * 1024;
-
-export interface SendResult {
-	sentMatches: number;
-	failedMatches: number;
-}
 
 /**
  * POSTs the ingestable `matches` (a whole session or file, which
@@ -76,11 +71,10 @@ export async function sendMatches({
 		matches: readonly BuiltMatch<ScanEvent>[],
 		send: SendStatus,
 	) => Promise<void>;
-}): Promise<SendResult> {
+}): Promise<void> {
 	const selected = ingestableBuilt(matches).filter(include);
 
-	const result: SendResult = { sentMatches: 0, failedMatches: 0 };
-	for (const request of R.chunk(selected, MAX_MATCHES_PER_REQUEST)) {
+	for (const request of R.chunk(selected, MAX_INGEST_MATCHES_PER_REQUEST)) {
 		await writeSend(request, { state: "sending", at: Date.now() });
 		onStatus();
 		try {
@@ -102,7 +96,6 @@ export async function sendMatches({
 					...(unlinked ? { attempts: nextAttempt(built) } : null),
 				});
 			}
-			result.sentMatches += request.length;
 		} catch (err) {
 			const error = err instanceof Error ? err.message : String(err);
 			for (const built of request) {
@@ -113,11 +106,9 @@ export async function sendMatches({
 					attempts: nextAttempt(built),
 				});
 			}
-			result.failedMatches += request.length;
 		}
 		onStatus();
 	}
-	return result;
 }
 
 /** Match selector: the match built from the given stored event. */
@@ -158,9 +149,7 @@ export function unsentMatches(built: BuiltMatch<ScanEvent>): boolean {
  * screen.
  */
 export function unsentScoreboardMatches(built: BuiltMatch<ScanEvent>): boolean {
-	return !built.sources.some(
-		(e) => SCOREBOARD_EVENT_TYPES.includes(e.type) && isSentOrSending(e),
-	);
+	return !built.sources.some((e) => isScoreboardEvent(e) && isSentOrSending(e));
 }
 
 /** Match selector: matches stored without a game to link to, or whose send failed, with their next retry due. */
@@ -179,7 +168,7 @@ export function retryDueMatches(built: BuiltMatch<ScanEvent>): boolean {
  */
 export function unsentClosedMatches(built: BuiltMatch<ScanEvent>): boolean {
 	return (
-		built.sources.some((e) => SCOREBOARD_EVENT_TYPES.includes(e.type)) &&
+		built.sources.some(isScoreboardEvent) &&
 		built.sources.every((e) => e.send === undefined)
 	);
 }

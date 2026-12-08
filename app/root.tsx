@@ -24,6 +24,11 @@ import {
 } from "react-router";
 import { Config } from "~/config";
 import type { CustomTheme } from "~/db/tables-json";
+import {
+	isOnAirPath,
+	isOverlayPath,
+} from "~/features/broadcast/broadcast-urls";
+import { BroadcastOnAirGuard } from "~/features/broadcast/components/BroadcastOnAirGuard";
 import { devToolsServerHooks } from "~/features/dev-tools/dev-tools-server-hooks.server";
 import { resolveLayoutData } from "~/features/layout/core/layout.server";
 import { useDebounce } from "~/hooks/useDebounce";
@@ -39,6 +44,7 @@ import {
 	useAdsShown,
 } from "./components/fuse/Fuse";
 import { Layout, NPROGRESS_ANCHOR_ID } from "./components/layout";
+import { UnreadFavicon } from "./components/layout/UnreadFavicon";
 import { UserProvider } from "./features/auth/core/user";
 import { getUser } from "./features/auth/core/user.server";
 import { userMiddleware } from "./features/auth/core/user-middleware.server";
@@ -58,10 +64,12 @@ import {
 	useTheme,
 } from "./features/theme/core/provider";
 import { getThemeSession } from "./features/theme/core/theme-session.server";
+import { getViewerTimezone } from "./features/timezone/timezone-context.server";
 import { timezoneMiddleware } from "./features/timezone/timezone-middleware.server";
 import { TranslationPreview } from "./features/translate/components/TranslationPreview";
 import { VoiceCallHost } from "./features/voice/components/VoiceCallHost";
 import { UnsavedChangesGuard } from "./form/UnsavedChangesGuard";
+import { ServerIntlProvider } from "./hooks/intl/ServerIntl";
 import { useHydrated } from "./hooks/useHydrated";
 import {
 	ALWAYS_LOADED_NAMESPACES,
@@ -73,6 +81,7 @@ import {
 	getLocale,
 	i18nMiddleware,
 } from "./modules/i18n/i18next.server";
+import * as LanguageDetection from "./modules/i18n/LanguageDetection";
 import { localePreloadUrls } from "./modules/i18n/locale-preload.server";
 import { useChangeLanguage } from "./modules/i18n/useChangeLanguage";
 import { isSupporter } from "./modules/permissions/utils";
@@ -169,6 +178,12 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 		chatRoomList: user ? await resolveRoomList(user) : [],
 		i18nPreloadUrls: localePreloadUrls({ locale, gameLanguage }),
 		theme: themeSession.getTheme(),
+		intl: {
+			timezone: getViewerTimezone(),
+			acceptedLanguages: LanguageDetection.acceptedLanguages(
+				request.headers.get("Accept-Language"),
+			),
+		},
 		sidenavCollapsed: sidenavSession.getCollapsed(),
 		user: user
 			? {
@@ -209,11 +224,57 @@ function Document({
 	const gameLanguage = rootData?.gameLanguage ?? DEFAULT_LANGUAGE;
 	const customThemeStyle = useCustomThemeVars();
 	const adsShown = useAdsShown(rootData?.user);
+	const isBare = useIsBareRoute();
+	const location = useLocation();
 
 	useChangeLanguage({ locale, gameLanguage });
 	usePreloadTranslation();
 	useLoadingIndicator();
 	useTriggerToasts();
+
+	const preloadLinks = rootData?.i18nPreloadUrls?.map((url) => (
+		<link
+			key={url}
+			rel="preload"
+			as="fetch"
+			crossOrigin="anonymous"
+			href={url}
+		/>
+	));
+
+	if (isBare) {
+		return (
+			<html
+				lang={locale}
+				data-game-language={gameLanguage}
+				dir={i18n.dir()}
+				// matches the dashboard preview's iframe so its background stays transparent, "normal" would follow the embedding page's theme
+				style={{ colorScheme: "light" }}
+				suppressHydrationWarning
+			>
+				<head>
+					<meta charSet="utf-8" />
+					<meta name="viewport" content="width=device-width, initial-scale=1" />
+					<Meta />
+					<Links />
+					{preloadLinks}
+					<Fonts />
+				</head>
+				<body style={{ background: "transparent" }}>
+					{isOnAirPath(location.pathname) ? <BroadcastOnAirGuard /> : null}
+					{IS_E2E_TEST_RUN ? <HydrationTestIndicator /> : null}
+					<React.StrictMode>
+						<UserProvider user={rootData?.user}>
+							<ServerIntlProvider value={rootData?.intl}>
+								<SearchParamsProvider>{children}</SearchParamsProvider>
+							</ServerIntlProvider>
+						</UserProvider>
+					</React.StrictMode>
+					<Scripts />
+				</body>
+			</html>
+		);
+	}
 
 	const htmlStyle: Record<string, string | number> = {
 		...Object.fromEntries(customThemeStyle),
@@ -257,19 +318,8 @@ function Document({
 				<Meta />
 				<StylesheetPreloads />
 				<Links />
-				{rootData?.i18nPreloadUrls?.map((url) => (
-					<link
-						key={url}
-						rel="preload"
-						as="fetch"
-						crossOrigin="anonymous"
-						href={url}
-					/>
-				))}
+				{preloadLinks}
 				<ThemeHead />
-				{rootData?.devFaviconColors ? (
-					<DevFavicon colors={rootData.devFaviconColors} />
-				) : null}
 				<link rel="manifest" href="/app.webmanifest" />
 				<PWALinks />
 				<Fonts />
@@ -278,26 +328,31 @@ function Document({
 				{IS_E2E_TEST_RUN ? <HydrationTestIndicator /> : null}
 				<React.StrictMode>
 					<UserProvider user={rootData?.user}>
-						<SearchParamsProvider>
-							<SendouToastRegion />
-							<UnsavedChangesGuard />
-							<TranslationPreview />
-							{DevToolbar ? <DevToolbarMount Toolbar={DevToolbar} /> : null}
-							<MyFuse data={rootData} />
-							<ChatProvider
-								user={rootData?.user}
-								roomList={rootData?.chatRoomList}
-							>
-								{rootData?.user ? <VoiceCallHost /> : null}
-								<NotificationsProvider user={rootData?.user}>
-									<LayoutDataProvider data={rootData}>
-										<GlobalStatusProvider user={rootData?.user}>
-											<Layout data={rootData}>{children}</Layout>
-										</GlobalStatusProvider>
-									</LayoutDataProvider>
-								</NotificationsProvider>
-							</ChatProvider>
-						</SearchParamsProvider>
+						<ServerIntlProvider value={rootData?.intl}>
+							<SearchParamsProvider>
+								<SendouToastRegion />
+								<UnsavedChangesGuard />
+								<TranslationPreview />
+								{DevToolbar ? <DevToolbarMount Toolbar={DevToolbar} /> : null}
+								<MyFuse data={rootData} />
+								<ChatProvider
+									user={rootData?.user}
+									roomList={rootData?.chatRoomList}
+								>
+									{rootData?.user ? <VoiceCallHost /> : null}
+									<NotificationsProvider user={rootData?.user}>
+										<UnreadFavicon
+											baseHref={faviconHref(rootData?.devFaviconColors)}
+										/>
+										<LayoutDataProvider data={rootData}>
+											<GlobalStatusProvider user={rootData?.user}>
+												<Layout data={rootData}>{children}</Layout>
+											</GlobalStatusProvider>
+										</LayoutDataProvider>
+									</NotificationsProvider>
+								</ChatProvider>
+							</SearchParamsProvider>
+						</ServerIntlProvider>
 					</UserProvider>
 				</React.StrictMode>
 				<ScrollRestoration />
@@ -453,6 +508,18 @@ function useCustomThemeVars() {
 	return styles;
 }
 
+function useIsBareRoute() {
+	const matches = useMatches();
+	const location = useLocation();
+
+	return (
+		isOverlayPath(location.pathname) ||
+		matches.some(
+			(match) => (match.handle as SendouRouteHandle | undefined)?.bare,
+		)
+	);
+}
+
 export default function App() {
 	const rootData = useLoaderData<RootLoaderData>();
 
@@ -470,13 +537,14 @@ export default function App() {
 
 export function ErrorBoundary() {
 	const rootData = useRouteLoaderData<RootLoaderData>("root");
+	const location = useLocation();
+	// drawn over footage, the error page would go on air (the on-air guard loads the page again)
+	const content = isOverlayPath(location.pathname) ? null : <Catcher />;
 
 	if (!rootData) {
 		return (
 			<ThemeProvider themeSource="static" specifiedTheme={Theme.DARK}>
-				<Document>
-					<Catcher />
-				</Document>
+				<Document>{content}</Document>
 			</ThemeProvider>
 		);
 	}
@@ -486,9 +554,7 @@ export function ErrorBoundary() {
 			specifiedTheme={isTheme(rootData.theme) ? rootData.theme : null}
 			themeSource="user-preference"
 		>
-			<Document data={rootData}>
-				<Catcher />
-			</Document>
+			<Document data={rootData}>{content}</Document>
 		</ThemeProvider>
 	);
 }
@@ -551,16 +617,12 @@ function devFaviconColors(request: Request) {
 	return DEV_FAVICON_COLORS[subdomain];
 }
 
-function DevFavicon({ colors }: { colors: DevFaviconColors }) {
-	const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="2" y="2" width="28" height="28" rx="8" fill="${colors.fill}" stroke="${colors.stroke}" stroke-width="4" /></svg>`;
+function faviconHref(devColors?: DevFaviconColors) {
+	if (!devColors) return "/favicon.ico";
 
-	return (
-		<link
-			rel="icon"
-			type="image/svg+xml"
-			href={`data:image/svg+xml,${encodeURIComponent(svg)}`}
-		/>
-	);
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect x="2" y="2" width="28" height="28" rx="8" fill="${devColors.fill}" stroke="${devColors.stroke}" stroke-width="4" /></svg>`;
+
+	return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
 /**

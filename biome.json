@@ -12,6 +12,7 @@
 			"!app/db/seed/data/placements.json",
 			"!build/**/*",
 			"!app/features/scanner/tests/fixtures",
+			"!app/features/scanner/tests/tapes",
 			"!test-results/**/*",
 			"!playwright-report/**/*",
 			"!.react-router/**/*",
@@ -45,7 +46,11 @@
 				"noNestedPromises": "error",
 				"noUnusedExpressions": "error",
 				"noShadow": "error",
-				"noJsxLeakedDollar": "error"
+				"noJsxLeakedDollar": "error",
+				"noDoubleEquals": {
+					"level": "error",
+					"options": { "ignoreNull": false }
+				}
 			},
 			"correctness": {
 				"noUndeclaredVariables": "error",
@@ -333,6 +338,10 @@
 				}
 			},
 			"plugins": ["./biome-plugins/no-raw-db-writes-in-tests.grit"]
+		},
+		{
+			"includes": ["e2e/**/*.spec.ts"],
+			"plugins": ["./biome-plugins/no-raw-locators-in-specs.grit"]
 		},
 		{
 			"includes": ["app/db/seed/dev/**", "app/db/seed/index.ts"],

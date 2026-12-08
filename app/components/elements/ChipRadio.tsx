@@ -1,11 +1,19 @@
 import styles from "./ChipRadio.module.css";
 
-interface SendouChipRadioGroupProps {
+interface SendouChipRadioGroupProps
+	extends Pick<
+		React.AriaAttributes,
+		| "aria-label"
+		| "aria-labelledby"
+		| "aria-describedby"
+		| "aria-invalid"
+		| "aria-errormessage"
+		| "aria-required"
+	> {
 	children: React.ReactNode;
 	orientation?: "horizontal" | "vertical";
 	wrap?: boolean;
 	className?: string;
-	"aria-label"?: string;
 }
 
 interface SendouChipRadioProps {
@@ -13,6 +21,8 @@ interface SendouChipRadioProps {
 	value: string;
 	checked: boolean;
 	onChange: (value: string) => void;
+	/** Tooltip of the chip, for one showing only an icon. */
+	title?: string;
 	children: React.ReactNode;
 }
 
@@ -21,7 +31,7 @@ export function SendouChipRadioGroup({
 	orientation = "horizontal",
 	wrap = false,
 	className,
-	"aria-label": ariaLabel,
+	...ariaProps
 }: SendouChipRadioGroupProps) {
 	return (
 		<div
@@ -29,7 +39,7 @@ export function SendouChipRadioGroup({
 			data-orientation={orientation}
 			data-wrap={wrap}
 			role="radiogroup"
-			aria-label={ariaLabel}
+			{...ariaProps}
 		>
 			{children}
 		</div>
@@ -41,6 +51,7 @@ export function SendouChipRadio({
 	value,
 	checked,
 	onChange,
+	title,
 	children,
 }: SendouChipRadioProps) {
 	const id = `chip-radio-${name}-${value}`;
@@ -56,7 +67,7 @@ export function SendouChipRadio({
 				onChange={() => onChange(value)}
 				className={styles.radio}
 			/>
-			<label htmlFor={id} className={styles.label}>
+			<label htmlFor={id} className={styles.label} title={title}>
 				{children}
 			</label>
 		</>

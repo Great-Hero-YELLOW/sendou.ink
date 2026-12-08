@@ -38,14 +38,14 @@ Gotchas:
 - We normally hold back fresh releases (Dependabot's `cooldown` of 8 days in `.github/dependabot.yml`). Fixing a known vulnerability overrides that: using a fixed version released in the last few days is fine. If pnpm refuses a version for being too new (`minimumReleaseAge`), lift the age limit for that package only.
 
 - Packages listed under `patchedDependencies` in `pnpm-workspace.yaml` are pinned to the patched version. Bumping one means regenerating its patch; prefer updating the vulnerable transitive deps underneath it instead.
-- Don't add `overrides` that force a package across a major its parent doesn't support (e.g. tiptap 3 under tldraw 3); that breaks the parent. Overrides within a compatible range are fine when `pnpm update` can't reach the version.
+- Don't add `overrides` that force a package across a major its parent doesn't support (e.g. a 3.x override under a parent pinned to 2.x); that breaks the parent. Overrides within a compatible range are fine when `pnpm update` can't reach the version.
 - Some `pnpm peers check` warnings are pre-existing; compare against `git stash` before attributing them to your change.
 
 After updating, re-run `pnpm why -r <pkg>` for every alerted package and confirm each installed version is at or above the patched version.
 
 ## 3. Verify
 
-`pnpm run checks` must pass. Dependency bumps are internal, so no changelog entry.
+`pnpm run checks:all` must pass: a bump can break the browser tests or the docs site build, which plain `checks` leaves out. Dependency bumps are internal, so no changelog entry.
 
 ## 4. When an upgrade isn't feasible: analyze exploitability
 

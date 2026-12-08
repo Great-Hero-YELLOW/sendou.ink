@@ -4,7 +4,7 @@ A toolbar along the bottom of every page on the dev server, plus a CLI talking t
 
 ## Toolbar
 
-Hide it with the `–` button or `Alt+Shift+D` (it remembers), `Esc` closes the open window. The apps, left to right:
+Hide it with the `–` button or `Alt+Shift+D` (it remembers), `Esc` closes the open window. The sun/moon button next to it cycles the site's theme between Auto, Light and Dark (saved like the choice in settings). The apps, left to right:
 
 | App | What for |
 | --- | --- |
@@ -15,7 +15,7 @@ Hide it with the `–` button or `Alt+Shift+D` (it remembers), `Esc` closes the 
 | **Live events** | What the server pushed down this tab's event stream, the connection state and subscribed topics. "Ping me" round-trips an event through the whole pipeline. |
 | **Warnings** | Console errors & warnings, uncaught errors and hydration mismatches since the page loaded, deduplicated. Also the dev server's console errors & warnings (loader and action errors included) with the request they happened in. The badge counts them. |
 | **Server** | Which database file is in use, the in-memory switches (season ended, plus voting active), refreshing the caches, reseeding and running any routine now. |
-| **Triggers** | Toasts, error pages (each status, a render crash), a sample notification of any type to yourself and simulated ads (grey boxes in the header and sticky footer ad slots, for checking the layout while Fuse is off). |
+| **Triggers** | Toasts, error pages (each status, a render crash), a sample notification of any type to yourself, simulated ads (grey boxes in the header and sticky footer ad slots, for checking the layout while Fuse is off) and random playable scanner clips saved into this browser's clip history. |
 | **Links** | The local docs site (`pnpm run dev:docs`) and the dev only pages (OG images, changelog image, bracket test...). |
 
 ## CLI
@@ -25,6 +25,8 @@ Needs the dev server running. The server is found from `--url=...`, `DEV_SERVER_
 ```bash
 pnpm run dev:tools scenarios                     # list, with parameters
 pnpm run dev:tools scenario tournament-organizer --teams=16 --format=swiss
+pnpm run dev:tools scenario tournament-broadcast --role=streamer
+pnpm run dev:tools scenario tournament-broadcast-design
 pnpm run dev:tools requests 10                   # latest requests with query counts
 pnpm run dev:tools request 42                    # every query of one request
 pnpm run dev:tools log-in-as 274 /admin          # link that logs in as user 274
@@ -34,7 +36,11 @@ pnpm run dev:tools routine NotifyCheckInStart
 pnpm run dev:tools refresh-caches
 ```
 
-A scenario prints a link that logs in as its user and opens its page, so it works for a person and for an agent driving a browser alike.
+A scenario prints a link that logs in as its user and opens its page, so it works for a person and for an agent driving a browser alike. Some print more pages of the scenario below it.
+
+`tournament-broadcast` sets up the broadcast overlays: an organization's tournament with a match cast on the `sendouink` Twitch channel. It lands you, the organizer or with `--role=streamer` a streamer, on the channel's broadcast dashboard and also prints your OBS URL for the channel (`/broadcast/program?key=…`, pointed at its broadcast), the one to paste into an OBS browser source. Takes `--teams` and `--format` like the other tournament scenarios, plus `--roundsPlayed`.
+
+`tournament-broadcast-design` skips all that for theme work: just an organization's tournament with the `sendouink` channel, no teams or bracket (the designer previews a mock broadcast). It lands you, the organizer, on the channel's design page.
 
 ## Safety
 
@@ -45,6 +51,8 @@ None of this exists in production, and nothing in it can reach production users:
 - **No web pushes.** Scenarios, routines and reseeding run under `runWithoutWebPush`, and notifications from the Triggers app are written in-app only. Even on a copy of production data with real VAPID keys no real device gets a push.
 - **Reseed only `db.sqlite3`.** It wipes every row, so the sandbox, snapshot or any other file is refused.
 - **Fresh users only.** Scenarios create their own users (with Discord ids that can't collide with seeded ones) and never touch existing rows.
+
+Logging in as someone holds on one dev server only: in development the session cookie is named after the server's port (`__session-5173`), as browsers share `localhost` cookies across ports and a server on another database (e.g. a worktree) would otherwise clear a session whose user it doesn't have.
 
 Note that `pnpm run dev` listens on your network too (`--host`), so others on the same network can use these tools, as they already could use `/auth/impersonate` in development.
 

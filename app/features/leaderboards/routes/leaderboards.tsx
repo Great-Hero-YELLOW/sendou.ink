@@ -378,9 +378,7 @@ function OwnEntryPeek({
 						{typeof entry.weaponSplId === "number" ? (
 							<RankTableWeaponImage weaponSplId={entry.weaponSplId} />
 						) : null}
-						<div className={clsx(leaderboardsStyles.tableName, "truncate")}>
-							{entry.username}
-						</div>
+						<div className="truncate">{entry.username}</div>
 						<div className={leaderboardsStyles.tablePower}>{entry.power}</div>
 					</RankTableInnerRow>
 				</RankTableRow>
@@ -433,11 +431,7 @@ function PlayersTable({
 									{typeof entry.weaponSplId === "number" ? (
 										<RankTableWeaponImage weaponSplId={entry.weaponSplId} />
 									) : null}
-									<div
-										className={clsx(leaderboardsStyles.tableName, "truncate")}
-									>
-										{entry.username}
-									</div>
+									<div className="truncate">{entry.username}</div>
 									{entry.pendingPlusTier ? (
 										<div className="text-xs text-theme whitespace-nowrap">
 											➜ +{entry.pendingPlusTier}
@@ -496,9 +490,11 @@ function TeamTable({
 											className={leaderboardsStyles.avatar}
 										/>
 									</Link>
-								) : null}
+								) : (
+									<div className={leaderboardsStyles.avatarPlaceholder} />
+								)}
 								<div
-									className={clsx("text-xs", {
+									className={clsx("text-xs", leaderboardsStyles.roster, {
 										[leaderboardsStyles.skippedTeam]: entry.isSkipped,
 									})}
 								>
@@ -627,7 +623,11 @@ function XPTable({ entries }: { entries: XPLeaderboardItem[] }) {
 					>
 						<RankTableInnerRow>
 							<RankTableRank>{entry.placementRank}</RankTableRank>
-							{entry.id ? <Avatar size="xxs" user={entry as any} /> : null}
+							{entry.id ? (
+								<Avatar size="xxs" user={entry as any} />
+							) : (
+								<div className={leaderboardsStyles.avatarPlaceholder} />
+							)}
 							<RankTableWeaponImage weaponSplId={entry.weaponSplId} />
 							<div>{entry.name}</div>
 							<div className={leaderboardsStyles.tablePower}>

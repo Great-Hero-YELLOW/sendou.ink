@@ -1,3 +1,4 @@
+import { tz } from "@date-fns/tz";
 import { isSameDay } from "date-fns";
 import {
 	CalendarClock,
@@ -305,7 +306,7 @@ function TeamEvents({ week }: { week: WeekData }) {
 		weekday: "short",
 		day: "numeric",
 	});
-	const { formatter: timeFormatter } = useDateTimeFormat({
+	const { formatter: timeFormatter, timeZone } = useDateTimeFormat({
 		hour: "numeric",
 		minute: "2-digit",
 	});
@@ -358,6 +359,7 @@ function TeamEvents({ week }: { week: WeekData }) {
 								{isSameDay(
 									databaseTimestampToDate(event.startsAt),
 									databaseTimestampToDate(event.endsAt),
+									{ in: timeZone ? tz(timeZone) : undefined },
 								)
 									? timeFormatter.formatRange(
 											databaseTimestampToDate(event.startsAt),
@@ -375,6 +377,7 @@ function TeamEvents({ week }: { week: WeekData }) {
 								<SendouButton
 									variant="minimal"
 									size="miniscule"
+									shape="square"
 									icon={<Pencil />}
 									onClick={() => setEditedEvent(event)}
 									aria-label={t("schedule:events.edit")}
@@ -388,6 +391,7 @@ function TeamEvents({ week }: { week: WeekData }) {
 									fields={{ eventId: event.id }}
 									variant="minimal-destructive"
 									size="miniscule"
+									shape="square"
 									icon={<Trash />}
 									aria-label={t("schedule:events.delete")}
 									testId={`delete-team-event-${event.id}`}

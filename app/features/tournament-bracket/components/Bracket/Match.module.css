@@ -68,6 +68,21 @@
 	margin-inline-start: 8px;
 }
 
+.matchHeaderStation {
+	gap: var(--s-0-5);
+	max-width: 8rem;
+	text-transform: uppercase;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+
+	& svg {
+		flex-shrink: 0;
+		width: 1.1em;
+		height: 1.1em;
+	}
+}
+
 .matchTimerWarning {
 	background-color: var(--color-warning);
 	color: var(--color-text-on-light);
@@ -75,7 +90,7 @@
 
 .matchTimerError {
 	background-color: var(--color-error);
-	color: inherit;
+	color: var(--color-text-inverse);
 }
 
 .match {
@@ -255,5 +270,25 @@ a.match:hover {
 	&:is(a):hover {
 		color: var(--color-text);
 		text-decoration: underline;
+	}
+}
+
+/* Below 600px two rounds share the width, see `useRoundPager` */
+@media screen and (max-width: 599.98px) {
+	.matchExits {
+		display: none;
+	}
+
+	/* the rounds before the one in focus are plain lists, see `BracketColumns.module.css` */
+	:global([data-before-focus]) .matchBye {
+		display: none;
+	}
+
+	/* no room left of the first round in view: in the middle of its header row instead */
+	.matchTimer {
+		top: 0;
+		left: 50%;
+		transform: translate(-50%, -100%);
+		margin-inline-start: 0;
 	}
 }

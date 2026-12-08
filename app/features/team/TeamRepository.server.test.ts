@@ -1,14 +1,17 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { actAs } from "~/db/seed/core/actAs";
+import * as LFGPostFactory from "~/db/seed/factories/LFGPostFactory";
 import * as TeamFactory from "~/db/seed/factories/TeamFactory";
 import * as TournamentFactory from "~/db/seed/factories/TournamentFactory";
 import * as TournamentTeamFactory from "~/db/seed/factories/TournamentTeamFactory";
 import * as UserFactory from "~/db/seed/factories/UserFactory";
 import { db } from "~/db/sql";
 import * as FeedRepository from "~/features/feed/FeedRepository.server";
+import * as LFGRepository from "~/features/lfg/LFGRepository.server";
 import * as TournamentRepository from "~/features/tournament/TournamentRepository.server";
 import { databaseTimestampNow } from "~/utils/dates";
 import { invariant } from "~/utils/invariant";
+import { withUserId } from "~/utils/Test";
 import * as TeamRepository from "./TeamRepository.server";
 import { TEAM } from "./team-constants";
 import { resolveNewOwner } from "./team-utils";
@@ -71,6 +74,54 @@ describe("findResultsById", () => {
 			.where("teamId", "=", team.id)
 			.where("userId", "=", formerMember.id)
 			.execute();
+
+		const results = await TeamRepository.findResultsById(team.id);
+
+		expect(results).toHaveLength(1);
+		expect(results[0].subs).toHaveLength(0);
+	});
+
+	test("participant who was on the roster at the result's time, then left, rejoined and left again is not a sub", async () => {
+		const { team, tournament, formerMember } = await seedTeamResult({
+			div: null,
+		});
+
+		const { startsAt } = await db
+			.selectFrom("CalendarEventDate")
+			.select("startsAt")
+			.where("eventId", "=", tournament.eventId)
+			.executeTakeFirstOrThrow();
+
+		const setMembershipSpan = (createdAt: number, leftAt: number) =>
+			// biome-ignore lint/plugin: membership spans around a past event start only arise with the passage of time; `backdate` can't address AllTeamMember as it has no id column
+			db
+				.updateTable("AllTeamMember")
+				.set({ createdAt, leftAt })
+				.where("teamId", "=", team.id)
+				.where("userId", "=", formerMember.id)
+				.execute();
+
+		await TeamRepository.handleMemberLeaving({
+			userId: formerMember.id,
+			teamId: team.id,
+		});
+		await setMembershipSpan(startsAt - 1000, startsAt + 1000);
+
+		await actAs(formerMember.id, () =>
+			TeamRepository.insertOwnMembership({
+				teamId: team.id,
+				maxTeamsAllowed: TEAM.MAX_TEAM_COUNT_NON_PATRON,
+			}),
+		);
+		await TeamRepository.handleMemberLeaving({
+			userId: formerMember.id,
+			teamId: team.id,
+		});
+		const secondStintJoinedAt = Math.max(
+			databaseTimestampNow(),
+			startsAt + 2000,
+		);
+		await setMembershipSpan(secondStintJoinedAt, secondStintJoinedAt + 1000);
 
 		const results = await TeamRepository.findResultsById(team.id);
 
@@ -172,6 +223,99 @@ describe("findAllByMemberUserId", () => {
 			"Main team",
 			"Secondary team",
 		]);
+	});
+
+	describe("withMembers", () => {
+		const users = UserFactory.pool();
+		const userId = () => users.id(1);
+		const teammateId = () => users.id(2);
+
+		beforeEach(async () => {
+			await users.create(2);
+		});
+
+		test("includes each team's roster", async () => {
+			await TeamFactory.create({
+				name: "Secondary team",
+				isMainTeam: false,
+				memberUserIds: [userId()],
+			});
+			await TeamFactory.create({
+				name: "Main team",
+				isMainTeam: true,
+				memberUserIds: [userId(), teammateId()],
+			});
+
+			const teams = await TeamRepository.findAllByMemberUserId(userId(), {
+				withMembers: true,
+			});
+
+			expect(
+				teams.map((team) => ({
+					name: team.name,
+					memberIds: team.members.map((member) => member.id),
+				})),
+			).toEqual([
+				{ name: "Main team", memberIds: [userId(), teammateId()] },
+				{ name: "Secondary team", memberIds: [userId()] },
+			]);
+		});
+
+		test("leaves the roster out by default", async () => {
+			await TeamFactory.create({ memberUserIds: [userId(), teammateId()] });
+
+			const [team] = await TeamRepository.findAllByMemberUserId(userId());
+
+			expect(team).not.toHaveProperty("members");
+		});
+	});
+});
+
+describe("countByMemberUserId", () => {
+	const users = UserFactory.pool();
+	const userId = () => users.id(1);
+	const otherUserId = () => users.id(2);
+
+	beforeEach(async () => {
+		await users.create(2);
+	});
+
+	test("counts the teams the user is a member of", async () => {
+		await TeamFactory.create({ isMainTeam: true, memberUserIds: [userId()] });
+		await TeamFactory.create({ isMainTeam: false, memberUserIds: [userId()] });
+		await TeamFactory.create({ memberUserIds: [otherUserId()] });
+
+		expect(await TeamRepository.countByMemberUserId(userId())).toBe(2);
+	});
+});
+
+describe("findMainTeamByUserId", () => {
+	const users = UserFactory.pool();
+	const userId = () => users.id(1);
+
+	beforeEach(async () => {
+		await users.create(1);
+	});
+
+	test("returns the main team, not a secondary one", async () => {
+		await TeamFactory.create({
+			name: "Secondary team",
+			isMainTeam: false,
+			memberUserIds: [userId()],
+		});
+		await TeamFactory.create({
+			name: "Main team",
+			isMainTeam: true,
+			memberUserIds: [userId()],
+		});
+
+		const team = await TeamRepository.findMainTeamByUserId(userId());
+
+		expect(team?.name).toBe("Main team");
+	});
+
+	test("returns undefined for a user without a team", async () => {
+		expect(await TeamRepository.findMainTeamByUserId(userId())).toBeUndefined();
 	});
 });
 
@@ -276,5 +420,79 @@ describe("transferOwnership", () => {
 		const successor = resolveNewOwner(await membersOf(team.customUrl));
 
 		expect(successor?.id).toBe(ownerId());
+	});
+});
+
+describe("LFG posts of a member who is no longer on the team", () => {
+	const users = UserFactory.pool();
+	const ownerId = () => users.id(1);
+	const posterId = () => users.id(2);
+
+	let teamId: number;
+
+	const ownPostIds = async (userId: number) =>
+		(await withUserId(userId, () => LFGRepository.findAllOwn())).map(
+			(post) => post.id,
+		);
+
+	beforeEach(async () => {
+		await users.create(2);
+
+		const team = await TeamFactory.create({
+			memberUserIds: [ownerId(), posterId()],
+		});
+		teamId = team.id;
+
+		await LFGPostFactory.create({
+			type: "TEAM_FOR_PLAYER",
+			authorId: posterId(),
+			teamId,
+		});
+	});
+
+	test("handleMemberLeaving deletes the leaver's posts for the team", async () => {
+		await TeamRepository.handleMemberLeaving({ teamId, userId: posterId() });
+
+		expect(await ownPostIds(posterId())).toEqual([]);
+	});
+
+	test("updateRoster deletes a kicked member's posts for the team", async () => {
+		await TeamRepository.updateRoster({
+			teamId,
+			members: [],
+			kickedUserIds: [posterId()],
+		});
+
+		expect(await ownPostIds(posterId())).toEqual([]);
+	});
+
+	test("keeps the leaver's other posts and other members' posts for the team", async () => {
+		const otherTeam = await TeamFactory.create({
+			name: "Other team",
+			isMainTeam: false,
+			memberUserIds: [posterId()],
+		});
+		const { id: otherTeamPostId } = await LFGPostFactory.create({
+			type: "TEAM_FOR_SCRIM",
+			authorId: posterId(),
+			teamId: otherTeam.id,
+		});
+		const { id: playerPostId } = await LFGPostFactory.create({
+			type: "PLAYER_FOR_TEAM",
+			authorId: posterId(),
+		});
+		const { id: ownerPostId } = await LFGPostFactory.create({
+			type: "TEAM_FOR_COACH",
+			authorId: ownerId(),
+			teamId,
+		});
+
+		await TeamRepository.handleMemberLeaving({ teamId, userId: posterId() });
+
+		expect(await ownPostIds(posterId())).toHaveLength(2);
+		expect(await ownPostIds(posterId())).toEqual(
+			expect.arrayContaining([otherTeamPostId, playerPostId]),
+		);
+		expect(await ownPostIds(ownerId())).toEqual([ownerPostId]);
 	});
 });

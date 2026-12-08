@@ -1,11 +1,14 @@
 /** Pure logic for stored scanner matches: canonical serialization (hashing), same-game identity of two partials, and merging a partial into a stored one. */
+import * as R from "remeda";
 import { isSameReplayCode } from "~/features/scanner/core/replay-code";
-import type {
-	ScannerMatch,
-	ScannerMatchObjective,
-	ScannerMatchPlayer,
-	ScannerMatchPlayerStatus,
-	ScannerMatchTeam,
+import {
+	type ScannerMatch,
+	type ScannerMatchObjective,
+	type ScannerMatchPlayer,
+	type ScannerMatchPlayerStatus,
+	type ScannerMatchTeam,
+	swapObjectiveSampleSides,
+	swapPlayerStatusSampleSides,
 } from "~/features/scanner/core/scanner-match";
 import { inGameNameWithoutDiscriminator } from "~/utils/strings";
 
@@ -47,18 +50,16 @@ export function canonicalMatch(match: ScannerMatch): ScannerMatch {
 		objective:
 			match.objective === null ? null : canonicalObjective(match.objective),
 		// `?? null` also normalizes rows stored before the field existed
-		playerStatus:
-			match.playerStatus == null
-				? null
-				: canonicalPlayerStatus(match.playerStatus),
-		kills:
-			match.kills == null
-				? null
-				: match.kills.map((kill) => ({
-						t: kill.t,
-						time: kill.time,
-						name: kill.name,
-					})),
+		playerStatus: R.isNullish(match.playerStatus)
+			? null
+			: canonicalPlayerStatus(match.playerStatus),
+		kills: R.isNullish(match.kills)
+			? null
+			: match.kills.map((kill) => ({
+					t: kill.t,
+					time: kill.time,
+					name: kill.name,
+				})),
 		teams: [canonicalTeam(match.teams[0]), canonicalTeam(match.teams[1])],
 		winner: match.winner,
 		pov:
@@ -200,6 +201,14 @@ function canonicalPlayerStatus(
 			time: sample.time,
 			special: [[...sample.special[0]], [...sample.special[1]]],
 			dead: [[...sample.dead[0]], [...sample.dead[1]]],
+			...(sample.spectated !== undefined
+				? {
+						spectated: sample.spectated && {
+							team: sample.spectated.team,
+							index: sample.spectated.index,
+						},
+					}
+				: null),
 		})),
 	};
 }
@@ -339,27 +348,13 @@ function swapSides(match: ScannerMatch): ScannerMatch {
 				? null
 				: {
 						mode: match.objective.mode,
-						samples: match.objective.samples.map((sample) => ({
-							...sample,
-							score: [sample.score[1], sample.score[0]],
-							penalty: [sample.penalty[1], sample.penalty[0]],
-							control:
-								sample.control === null ? null : sample.control === 0 ? 1 : 0,
-							...(sample.position != null
-								? { position: 0 - sample.position }
-								: null),
-						})),
+						samples: match.objective.samples.map(swapObjectiveSampleSides),
 					},
-		playerStatus:
-			match.playerStatus == null
-				? null
-				: {
-						samples: match.playerStatus.samples.map((sample) => ({
-							...sample,
-							special: [sample.special[1], sample.special[0]],
-							dead: [sample.dead[1], sample.dead[0]],
-						})),
-					},
+		playerStatus: R.isNullish(match.playerStatus)
+			? null
+			: {
+					samples: match.playerStatus.samples.map(swapPlayerStatusSampleSides),
+				},
 	};
 }
 

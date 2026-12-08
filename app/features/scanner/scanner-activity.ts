@@ -34,11 +34,23 @@ export interface ScannerActivityState {
 	uploadingCount: number;
 	/** the running session's tallies */
 	stats: { games: number; uploaded: number; clips: number } | null;
+	/** the tournament broadcast the capture follows, see broadcast-link.ts */
+	broadcast: {
+		tournamentId: number;
+		slug: string;
+		error: string | null;
+	} | null;
 }
 
 export interface ScannerActivityActions {
 	start: () => void;
 	stop: () => void;
+}
+
+/** A tournament broadcast, by its tournament and channel. */
+export interface BroadcastTarget {
+	tournamentId: number;
+	slug: string;
 }
 
 /** Set once this browser has captured, from then on the header offers starting a capture from any page. */

@@ -12,6 +12,7 @@
 	aspect-ratio: 2 / 1;
 	display: grid;
 	grid-template-areas: "flags ." "avatar name";
+	grid-template-columns: auto minmax(0, 1fr);
 	padding: var(--s-5);
 	border-radius: var(--radius-box);
 }
@@ -19,6 +20,10 @@
 .bannerPlaceholder {
 	height: 6rem;
 	background-color: var(--color-bg-accent);
+
+	& .bannerName {
+		color: var(--color-text);
+	}
 }
 
 .bannerFlags {
@@ -32,17 +37,34 @@
 	grid-area: name;
 	align-self: flex-end;
 	justify-self: flex-end;
+	max-width: 100%;
 	font-size: 36px;
 	line-height: 1;
 	font-weight: var(--weight-bold);
 	color: #fff;
 	display: none;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: var(--s-1);
+}
+
+.bannerNameRow {
+	display: flex;
 	align-items: center;
 	gap: var(--s-3);
-	position: relative;
+}
+
+.bannerNameText {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+	text-align: end;
 }
 
 .bskyLink {
+	flex-shrink: 0;
 	padding: var(--s-1);
 	border: 1px solid;
 	border-radius: 50%;
@@ -100,6 +122,9 @@
 	display: flex;
 	align-items: center;
 	gap: var(--s-2);
+	max-width: 100%;
+	overflow-wrap: anywhere;
+	text-align: center;
 }
 
 .bannerTag {
@@ -111,9 +136,6 @@
 }
 
 .bannerTagDesktop {
-	position: absolute;
-	bottom: 41px;
-	right: 0;
 	display: none;
 }
 

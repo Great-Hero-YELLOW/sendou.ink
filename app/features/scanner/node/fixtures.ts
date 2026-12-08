@@ -3,6 +3,7 @@
  * directory under tests/fixtures/<detector>/<case-name>/ holding frame.png,
  * .webp or .jpg (raw capture, any resolution) and expected.json.
  */
+import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
@@ -11,13 +12,13 @@ import type {
 	ModeShort,
 	StageId,
 } from "~/modules/in-game-lists/types";
-import type { ScoreboardData } from "../core/detectors/scoreboard/index";
 import type {
-	DetectedEvent,
 	Detector,
+	EventRecord,
 	GateResult,
 } from "../core/detectors/types";
-import { normalizeFrame, toMat } from "../core/image";
+import { type DetectedEvent, isComplete } from "../core/events";
+import { imageFromFrameData, normalizeFrame } from "../core/image";
 import type { ScannerLobby } from "../scanner-types";
 import { readImage } from "./image-io";
 
@@ -74,6 +75,7 @@ interface ExpectedScoreboard {
 		| "PlayerStatus"
 		| "StripWeapons"
 		| "Kill"
+		| "JuddFlag"
 		| "XSetCount"
 		| "XSetResult"
 		| "XRankPosition"
@@ -135,9 +137,15 @@ interface ExpectedScoreboard {
 		dead?: [boolean[], boolean[]];
 		/** PlayerStatus only: white camera badges proved a casted spectator HUD */
 		cast?: true | null;
+		/** PlayerStatus only: the slot the spectator camera is on (strip seating, sides as drawn); null = none */
+		spectated?: { side: 0 | 1; slot: number } | null;
 		/** StripWeapons only: true weapon per slot, [left team, right team], null = splatted slot skipped */
 		weapons?: [(MainWeaponId | null)[], (MainWeaponId | null)[]];
 		weaponLabels?: [(string | null)[], (string | null)[]];
+		/** JuddFlag only: inks the results band shows, 1 after a knockout, 2 when the timer ran out */
+		inkCount?: 1 | 2;
+		/** JuddFlag only: index of the winner's in the band's inks (left first), null = shares too close to tell */
+		winner?: 0 | 1 | null;
 		/** Minimap only: casted 8-player spectator map screen (not parsed yet) */
 		spectator?: boolean;
 		/** Minimap only: own-team callout cards in drawn order */
@@ -152,10 +160,15 @@ interface ExpectedScoreboard {
 		misreadFields?: string[];
 		/** free-form context for humans (why fields are skipped, capture quirks) */
 		notes?: string;
-		/** X Battle cards: a mid-animation frame whose read must score under the timeline floor */
+		/** X Battle cards: a mid-animation frame whose read the timeline must drop (it scores no field) */
 		untrusted?: boolean;
-		/** Minimap only: a frame caught mid-animation whose read must score under the detector's sufficientConfidence, so the scheduler keeps reading */
-		unsettled?: boolean;
+		/**
+		 * The read must not come out complete (`EventKind.complete`), so the
+		 * scheduler reads on: a frame caught mid-animation, or a screen with a
+		 * field that never reads (covered, unsupported). Every other fixture of a
+		 * kind that declares a complete read must come out complete.
+		 */
+		incomplete?: boolean;
 	};
 }
 
@@ -224,22 +237,33 @@ export function fieldTestOptions(
 	return misread ? { expectFailure: `misreadFields "${misread}"` } : {};
 }
 
-export interface FixtureRun<TData = ScoreboardData> {
-	gate: GateResult;
-	events: DetectedEvent<TData>[];
+/**
+ * Asserts the read is complete exactly when its fixture says so (`options.incomplete`).
+ * @internal
+ */
+export function assertCompleteness(fixture: Fixture, event: EventRecord): void {
+	assert.equal(
+		// a detector's event is one member of the union
+		isComplete(event as DetectedEvent),
+		fixture.expected.options?.incomplete !== true,
+		`scores ${JSON.stringify(event.scores)}`,
+	);
 }
 
-/** Run gate+parse the way the live pipeline would. Caller must have loaded OpenCV. */
-export async function runDetectorOnFixture<TData = ScoreboardData>(
-	detector: Detector<TData>,
+export interface FixtureRun<TEvent extends EventRecord> {
+	gate: GateResult;
+	events: TEvent[];
+}
+
+/** Run gate+parse the way the live pipeline would. */
+export async function runDetectorOnFixture<TEvent extends EventRecord>(
+	detector: Detector<TEvent>,
 	fixture: Fixture,
-): Promise<FixtureRun<TData>> {
-	const src = toMat(await readImage(fixture.framePath));
+): Promise<FixtureRun<TEvent>> {
+	const src = imageFromFrameData(await readImage(fixture.framePath));
 	const frame = normalizeFrame(src);
-	src.delete();
 	const gate = detector.gate(frame);
 	const events = gate.pass ? detector.parse(frame, 0, gate) : [];
-	frame.delete();
 	return { gate, events };
 }
 

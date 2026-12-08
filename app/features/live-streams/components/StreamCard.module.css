@@ -34,11 +34,16 @@
 
 .platforms {
 	left: var(--s-2);
-	gap: var(--s-2);
+	gap: var(--s-1);
+	padding-inline: var(--s-1);
 }
 
 .platformLink {
 	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 1.5rem;
+	height: 1.5rem;
 
 	&:hover {
 		opacity: 0.8;
@@ -83,6 +88,28 @@
 		height: 1rem;
 		min-width: 1rem;
 	}
+}
+
+.screenLegality {
+	top: var(--s-2);
+	right: var(--s-2);
+	bottom: auto;
+	gap: var(--s-0-5);
+	padding-inline: var(--s-1-5);
+
+	& > svg {
+		width: 1rem;
+		height: 1rem;
+		stroke-width: 3;
+	}
+}
+
+.screenLegal {
+	color: var(--color-success);
+}
+
+.screenBanned {
+	color: var(--color-error);
 }
 
 /* both columns get their full width when they fit, otherwise the longer one is truncated first */

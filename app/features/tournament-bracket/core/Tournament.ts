@@ -1,3 +1,4 @@
+import * as R from "remeda";
 import type { Tables } from "~/db/tables";
 import type {
 	TeamPickSettings,
@@ -283,14 +284,21 @@ export class Tournament {
 		);
 	}
 
-	/** {@link visibleBracketsMeta} limited to the brackets of one division, if a division is given. */
+	/** {@link visibleBracketsMeta} limited to the brackets of one division, if a division is given, in the order the organizer chose for the tabs. */
 	visibleBracketsMetaOfDivision(divisionIdx: number | null): BracketMeta[] {
 		const visibleIdxs = new Set(
 			this.visibleBracketsMeta.map((bracket) => bracket.idx),
 		);
+		const orderedIdxs = Progression.bracketIdxsInOrder(
+			this.ctx.settings.bracketOrder,
+			this.bracketsMeta.length,
+		);
 
-		return this.bracketsMetaOfDivision(divisionIdx).filter((bracket) =>
-			visibleIdxs.has(bracket.idx),
+		return R.sortBy(
+			this.bracketsMetaOfDivision(divisionIdx).filter((bracket) =>
+				visibleIdxs.has(bracket.idx),
+			),
+			(bracket) => orderedIdxs.indexOf(bracket.idx),
 		);
 	}
 
@@ -306,13 +314,16 @@ export class Tournament {
 		const bracket = this.bracketsMeta[bracketIdx];
 
 		if (bracket.sources) {
-			return [
+			// before its check-in opens a bracket previews the teams pending check-in too
+			return R.unique([
 				...bracket.participantTournamentTeamIds,
 				...(bracket.teamsPendingCheckIn ?? []),
-			];
+			]);
 		}
 
-		return this.teamsOfStartingBracket(bracketIdx).map((team) => team.id);
+		return this.teamsOfStartingBracket(bracketIdx)
+			.filter((team) => !bracket.preview || !team.droppedOut)
+			.map((team) => team.id);
 	}
 
 	/** Count of {@link eligibleTeamIdsOfBracket}. */
@@ -349,6 +360,32 @@ export class Tournament {
 	/** State of one bracket without its match data, or null if there is no such bracket. */
 	bracketMetaByIdx(idx: number): BracketMeta | null {
 		return this.bracketsMeta[idx] ?? null;
+	}
+
+	/**
+	 * The bracket the brackets page shows: `idx` when it's one of the division's visible brackets,
+	 * else the first bracket, or the second once the first is over (unless it's an underground bracket).
+	 */
+	resolveBracketIdx(idx: number | null, divisionIdx: number | null) {
+		const visibleBrackets = this.visibleBracketsMetaOfDivision(divisionIdx);
+		const isVisible = (bracketIdx: number) =>
+			visibleBrackets.some((bracket) => bracket.idx === bracketIdx);
+
+		if (idx !== null && isVisible(idx)) {
+			return idx;
+		}
+
+		const brackets = this.bracketsMetaOfDivision(divisionIdx);
+		const defaultBracket =
+			brackets.length <= 1 ||
+			brackets[1].isUnderground ||
+			!brackets[0].everyMatchOver
+				? brackets[0]
+				: brackets[1];
+
+		return defaultBracket && isVisible(defaultBracket.idx)
+			? defaultBracket.idx
+			: (visibleBrackets[0]?.idx ?? 0);
 	}
 
 	private builtBracketByIdx(bracketIdx: number): Bracket {
@@ -426,7 +463,7 @@ export class Tournament {
 			});
 
 		const checkedInTeamsWithReplaysAvoided = this.followUpBracketSeeding(
-			checkedInTeams,
+			this.bracketCheckInYetToOpen(bracketIdx) ? teams : checkedInTeams,
 			{
 				sources,
 				type,
@@ -474,7 +511,6 @@ export class Tournament {
 			const { teams: sourcedTeams, relevantMatchesFinished } =
 				sourceBracket.source({
 					placements: source.placements,
-					advanceThreshold: sourceBracket.settings?.advanceThreshold,
 					rest: source.rest,
 				});
 			if (!relevantMatchesFinished) {
@@ -610,7 +646,9 @@ export class Tournament {
 
 	private resolveTeamsFromSignups(bracketIdx: number) {
 		return {
-			teams: this.teamsOfStartingBracket(bracketIdx).map((team) => team.id),
+			teams: this.teamsOfStartingBracket(bracketIdx)
+				.filter((team) => !team.droppedOut)
+				.map((team) => team.id),
 			relevantMatchesFinished: true,
 		};
 	}
@@ -794,6 +832,31 @@ export class Tournament {
 		return this.ctx.settings.isTest ?? false;
 	}
 
+	/** How many fake teams the organizer can still add: test tournaments only, before the start and up to {@link TOURNAMENT.FAKE_TEAMS_MAX_TOTAL_TEAMS} teams in total. */
+	get fakeTeamsAddableCount() {
+		if (!this.isTest || this.hasStarted) return 0;
+
+		return Math.max(
+			0,
+			TOURNAMENT.FAKE_TEAMS_MAX_TOTAL_TEAMS - this.ctx.teams.length,
+		);
+	}
+
+	/** Where the tournament is held in person, `null` for an online tournament. */
+	get venue() {
+		return this.ctx.venue;
+	}
+
+	/** Held in person (has a venue), gating the LAN only features. */
+	get isLan() {
+		return this.ctx.venue !== null;
+	}
+
+	/** LAN only: playable matches are put on free stations without an organizer placing them. */
+	get autoAssignsStations() {
+		return this.ctx.settings.autoAssignStations ?? true;
+	}
+
 	/** Hidden during preparation, must be opened before bracket start. */
 	get isDraft() {
 		return this.ctx.settings.isDraft ?? false;
@@ -957,13 +1020,32 @@ export class Tournament {
 		throw new Error("Match not found");
 	}
 
-	/** Whether the match is held back from starting until a cast picks it up. */
+	/** Whether the match is held back from starting until a cast picks it up. Never in a LAN. */
 	isMatchLockedForCast(matchId: number) {
+		if (this.isLan) return false;
+
 		return (
 			this.ctx.castedMatchesInfo?.lockedMatches.some(
 				(lm) => lm.matchId === matchId,
 			) ?? false
 		);
+	}
+
+	/** The match the team can play right now: both teams known and no winner yet. */
+	startedMatchByTeamId(teamId: number) {
+		for (const bracket of this.brackets) {
+			if (bracket.preview) continue;
+
+			const statuses = bracket.matchStatuses();
+			const startedMatch = bracket.data.match.find(
+				(match) =>
+					(match.opponent1?.id === teamId || match.opponent2?.id === teamId) &&
+					statuses.get(match.id) === "STARTED",
+			);
+			if (startedMatch) return startedMatch;
+		}
+
+		return null;
 	}
 
 	matchIdToBracketIdx(matchId: number) {
@@ -1146,12 +1228,24 @@ export class Tournament {
 
 	/** When check-in opens for a follow-up bracket that has its own start time, null if it has none. */
 	bracketCheckInStartsAt(bracketIdx: number) {
-		const startTime = this.bracketMetaByIdx(bracketIdx)?.startTime;
+		const startTime =
+			this.ctx.settings.bracketProgression[bracketIdx]?.startTime;
 		if (!startTime) return null;
 
 		return new Date(
-			startTime.getTime() - TOURNAMENT.BRACKET_CHECK_IN_WINDOW_MS,
+			databaseTimestampToDate(startTime).getTime() -
+				TOURNAMENT.BRACKET_CHECK_IN_WINDOW_MS,
 		);
+	}
+
+	/** Until then the bracket previews every team headed to it, like the starting bracket does before the regular check-in. */
+	private bracketCheckInYetToOpen(bracketIdx: number) {
+		const bracket = this.ctx.settings.bracketProgression[bracketIdx];
+		if (!bracket.requiresCheckIn || !bracket.sources) return false;
+
+		const checkInStartsAt = this.bracketCheckInStartsAt(bracketIdx);
+
+		return Boolean(checkInStartsAt && checkInStartsAt > new Date());
 	}
 
 	canCheckInToBracket(bracketIdx: number, user: OptionalIdObject) {
@@ -1611,6 +1705,16 @@ export class Tournament {
 
 	isOrganizerOrStreamer(user: OptionalIdObject) {
 		return hasPermission(this.ctx, "MANAGE_MATCHES", user);
+	}
+
+	/** Reporting and undoing games of any match, and setting the teams' active rosters it needs, e.g. a streamer reporting the game they just cast or a pool captain running their pool. */
+	canReportAnyScore(user: OptionalIdObject) {
+		return hasPermission(this.ctx, "REPORT_SCORES", user);
+	}
+
+	/** LAN: viewing the stations board. Moving matches on it is for {@link isOrganizerOrStreamer}. */
+	canSeeStationsBoard(user: OptionalIdObject) {
+		return this.isOrganizerOrStreamer(user) || this.canReportAnyScore(user);
 	}
 
 	/** Live streams of the tournament, empty in the views whose loader did not ship them. */

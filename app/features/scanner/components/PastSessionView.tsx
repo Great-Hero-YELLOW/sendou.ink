@@ -1,4 +1,5 @@
 /** A past live session: date, range and numbers over the shared SessionView, with Delete session. */
+import { millisecondsInDay } from "date-fns/constants";
 import { Trash2 } from "lucide-react";
 import { SendouButton } from "~/components/elements/Button";
 import { FormWithConfirm } from "~/components/FormWithConfirm";
@@ -8,12 +9,13 @@ import {
 	useSearchParam,
 	useSearchParamsTyped,
 } from "~/modules/search-params/hooks";
+import { SESSION_MAX_AGE_MS } from "../core/sessions";
 import { scannerSearchParams } from "../scanner-search-params";
 import { deleteCompactedSessions } from "../store/compacted-matches";
 import { deleteEvents, loadEventFrame } from "../store/events";
 import { useClips } from "./clips-feed";
 import { ExportMenu } from "./ExportMenu";
-import { findSession, refreshFeed, useFeed } from "./events-feed";
+import { findSession, refreshFeed, sessionClips, useFeed } from "./events-feed";
 import { NotFound } from "./NotFound";
 import styles from "./PastSessionView.module.css";
 import { SessionHeader } from "./SessionHeader";
@@ -33,15 +35,12 @@ export function PastSessionView() {
 	const session = id === null ? null : findSession(feed, id);
 	if (!session) {
 		return feed.loaded ? (
-			<NotFound>This session is gone — sessions are kept for 30 days.</NotFound>
+			<NotFound>
+				This session is gone — sessions are kept for{" "}
+				{SESSION_MAX_AGE_MS / millisecondsInDay} days.
+			</NotFound>
 		) : null;
 	}
-	const sessionClips = clips.filter(
-		(clip) =>
-			clip.bucket !== "vod" &&
-			clip.source.kind === "live" &&
-			findSession(feed, clip.source.sessionKey) === session,
-	);
 
 	const remove = async () => {
 		if (session.compacted) {
@@ -63,7 +62,7 @@ export function PastSessionView() {
 			built={session.built}
 			events={session.events}
 			originT={session.originT}
-			clips={sessionClips}
+			clips={sessionClips(feed, session, clips)}
 			clipsTitle="Clips"
 			running={false}
 			canUpload={Boolean(user)}

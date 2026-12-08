@@ -1,8 +1,7 @@
-import { addHours } from "date-fns";
 import { NZAP_TEST_ID } from "~/db/seed/constants";
-import { dateToDatabaseTimestamp } from "~/utils/dates";
 import type { Factories } from "./helpers/factories";
 import { expect, impersonate, test } from "./helpers/playwright";
+import { upcomingTournamentTimes } from "./helpers/tournament";
 import { TournamentAdminPage } from "./pages/tournament/tournament-admin-page";
 import { TournamentAdminRegistrationPage } from "./pages/tournament/tournament-admin-registration-page";
 import { TournamentRegisterPage } from "./pages/tournament/tournament-register-page";
@@ -15,7 +14,7 @@ test.describe("Invitational tournament", () => {
 	}) => {
 		const tournament = await createInvitational(factories);
 		const captain = await factories.UserFactory.create({
-			discordName: "Captain Carla",
+			defaultName: "Captain Carla",
 		});
 
 		await impersonate(page, captain.id);
@@ -56,10 +55,10 @@ test.describe("Invitational tournament", () => {
 	}) => {
 		const tournament = await createInvitational(factories);
 		const captain = await factories.UserFactory.create({
-			discordName: "Captain Carla",
+			defaultName: "Captain Carla",
 		});
 		const member = await factories.UserFactory.create({
-			discordName: "Member Mia",
+			defaultName: "Member Mia",
 		});
 
 		await impersonate(page, NZAP_TEST_ID);
@@ -90,7 +89,7 @@ test.describe("Invitational tournament", () => {
 		await impersonate(page, captain.id);
 		await register.goto(tournament.id);
 		await expect(register.member(2)).toBeVisible();
-		await expect(register.locators.deleteMemberButton).toHaveCount(0);
+		await expect(register.locators.removeMemberButtons).toHaveCount(0);
 		await expect(register.locators.unregisterButton).toHaveCount(0);
 	});
 });
@@ -99,6 +98,6 @@ function createInvitational(factories: Factories) {
 	return factories.TournamentFactory.create({
 		authorId: NZAP_TEST_ID,
 		isInvitational: true,
-		startTimes: [dateToDatabaseTimestamp(addHours(new Date(), 2))],
+		startTimes: upcomingTournamentTimes(),
 	});
 }

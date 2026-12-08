@@ -20,6 +20,18 @@ export const friendCodeSearchSchema = v.object({
 	friendCode: friendCodeField,
 });
 
+export const chatCustomImageSearchSchema = v.object({
+	customImageId: numberField({
+		label: "labels.adminChatCustomImageId",
+		min: 1,
+	}),
+});
+
+const removeChatCustomImageSchema = v.object({
+	_action: stringConstant("REMOVE_CHAT_CUSTOM_IMAGE"),
+	customImageId: id,
+});
+
 export const migrateUserSchema = v.object({
 	_action: stringConstant("MIGRATE"),
 	oldUser: userSearch({ label: "labels.adminOldUser" }),
@@ -27,6 +39,16 @@ export const migrateUserSchema = v.object({
 		label: "labels.adminNewUser",
 		bottomText: "bottomTexts.adminMigrateNewUser",
 	}),
+});
+
+export const claimPlaceholderSchema = v.object({
+	_action: stringConstant("CLAIM_PLACEHOLDER"),
+	placeholderUserId: numberField({
+		label: "labels.adminPlaceholderUserId",
+		bottomText: "bottomTexts.adminPlaceholderUserId",
+		min: 1,
+	}),
+	user: userSearch({ label: "labels.adminClaimingUser" }),
 });
 
 export const linkPlayerSchema = v.object({
@@ -45,6 +67,11 @@ export const giveVideoAdderSchema = v.object({
 	user: userField,
 });
 
+export const givePublicMapNoteAdderSchema = v.object({
+	_action: stringConstant("PUBLIC_MAP_NOTE_ADDER"),
+	user: userField,
+});
+
 export const giveTournamentOrganizerSchema = v.object({
 	_action: stringConstant("TOURNAMENT_ORGANIZER"),
 	user: userField,
@@ -59,6 +86,11 @@ export const updateFriendCodeSchema = v.object({
 	_action: stringConstant("UPDATE_FRIEND_CODE"),
 	user: userField,
 	friendCode: friendCodeField,
+});
+
+export const turnOffNoScreenSchema = v.object({
+	_action: stringConstant("TURN_OFF_NO_SCREEN"),
+	user: userField,
 });
 
 export const forcePatronSchema = v.object({
@@ -101,16 +133,20 @@ export const refreshPlusTiersSchema = v.object({
 
 export const adminActionSchema = v.union([
 	migrateUserSchema,
+	claimPlaceholderSchema,
 	linkPlayerSchema,
 	giveArtistSchema,
 	giveVideoAdderSchema,
+	givePublicMapNoteAdderSchema,
 	giveTournamentOrganizerSchema,
 	giveApiAccessSchema,
 	updateFriendCodeSchema,
+	turnOffNoScreenSchema,
 	forcePatronSchema,
 	banUserSchema,
 	unbanUserSchema,
 	refreshPlusTiersSchema,
+	removeChatCustomImageSchema,
 ]);
 
 export const createExternalStreamSchema = v.object({

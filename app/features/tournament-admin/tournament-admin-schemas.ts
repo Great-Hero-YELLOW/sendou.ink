@@ -7,6 +7,7 @@ import * as Swiss from "~/features/tournament-bracket/core/engine/swiss/team-sta
 import * as Progression from "~/features/tournament-bracket/core/Progression";
 import * as SkippedRounds from "~/features/tournament-bracket/core/SkippedRounds";
 import type { Tournament } from "~/features/tournament-bracket/core/Tournament";
+import { numberField, stringConstant } from "~/form/fields";
 import {
 	_action,
 	id,
@@ -24,7 +25,7 @@ export function adminStaffFormSchemaServer({
 	tournament: Tournament;
 }) {
 	return v.pipe(
-		adminStaffFormSchema,
+		adminStaffFormSchema({ isLan: tournament.isLan }),
 		superRefine((data, ctx) => {
 			for (const [index, staffer] of data.staff.entries()) {
 				if (staffer.userId === tournament.ctx.author.id) {
@@ -37,6 +38,16 @@ export function adminStaffFormSchemaServer({
 		}),
 	);
 }
+
+/** Test tournaments' "Add fake teams" form of the admin teams page. */
+export const addFakeTeamsFormSchema = v.object({
+	_action: stringConstant("ADD_FAKE_TEAMS"),
+	count: numberField({
+		label: "labels.fakeTeamCount",
+		min: 1,
+		max: TOURNAMENT.FAKE_TEAMS_MAX_TOTAL_TEAMS,
+	}),
+});
 
 export const adminTeamsActionSchema = v.union([
 	v.object({
@@ -60,6 +71,10 @@ export const adminTeamsActionSchema = v.union([
 	v.object({
 		_action: _action("UNDO_DROP_TEAM_OUT"),
 		teamId: id,
+	}),
+	addFakeTeamsFormSchema,
+	v.object({
+		_action: _action("DELETE_FAKE_TEAMS"),
 	}),
 ]);
 
@@ -130,6 +145,10 @@ export const adminBracketsActionSchema = v.union([
 	v.object({
 		_action: _action("UPDATE_TOURNAMENT_PROGRESSION"),
 		bracketProgression: bracketProgressionSchema,
+	}),
+	v.object({
+		_action: _action("UPDATE_BRACKET_ORDER"),
+		bracketOrder: preprocess(safeJSONParse, v.array(bracketIdx)),
 	}),
 	v.object({
 		_action: _action("REOPEN_TOURNAMENT"),

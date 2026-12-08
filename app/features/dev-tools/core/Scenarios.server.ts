@@ -3,6 +3,7 @@ import { actAs } from "~/db/seed/core/actAs";
 import * as showcaseNames from "~/db/seed/core/showcaseNames";
 import { showcaseOptions } from "~/db/seed/dev/users";
 import * as BuildFactory from "~/db/seed/factories/BuildFactory";
+import * as CalendarEventVenueFactory from "~/db/seed/factories/CalendarEventVenueFactory";
 import * as LobbyFactory from "~/db/seed/factories/LobbyFactory";
 import * as PlusSuggestionFactory from "~/db/seed/factories/PlusSuggestionFactory";
 import * as ScrimPostFactory from "~/db/seed/factories/ScrimPostFactory";
@@ -11,10 +12,19 @@ import * as SQMatchFactory from "~/db/seed/factories/SQMatchFactory";
 import * as TeamFactory from "~/db/seed/factories/TeamFactory";
 import * as TournamentFactory from "~/db/seed/factories/TournamentFactory";
 import * as TournamentLFGTeamFactory from "~/db/seed/factories/TournamentLFGTeamFactory";
+import * as TournamentMatchStationFactory from "~/db/seed/factories/TournamentMatchStationFactory";
+import * as TournamentOrganizationFactory from "~/db/seed/factories/TournamentOrganizationFactory";
+import * as TournamentStaffFactory from "~/db/seed/factories/TournamentStaffFactory";
+import * as TournamentStationFactory from "~/db/seed/factories/TournamentStationFactory";
 import * as TournamentTeamFactory from "~/db/seed/factories/TournamentTeamFactory";
 import * as UserFactory from "~/db/seed/factories/UserFactory";
 import type { TournamentSettings } from "~/db/tables-json";
 import { ADMIN_ID } from "~/features/admin/admin-constants";
+import {
+	broadcastDashboardPage,
+	broadcastDesignPage,
+	broadcastProgramPage,
+} from "~/features/broadcast/broadcast-urls";
 import * as LobbyProgression from "~/features/lobbies/core/LobbyProgression.server";
 import * as LobbySet from "~/features/lobbies/core/LobbySet";
 import * as LobbyMatchRepository from "~/features/lobbies/LobbyMatchRepository.server";
@@ -28,7 +38,6 @@ import {
 import { runWithoutWebPush } from "~/features/notifications/core/push-suppression.server";
 import { FULL_GROUP_SIZE } from "~/features/sendouq/q-constants";
 import * as SQMatchRepository from "~/features/sendouq-match/SQMatchRepository.server";
-import { tournamentFromDB } from "~/features/tournament-bracket/core/Tournament.server";
 import { databaseTimestampNow, dateToDatabaseTimestamp } from "~/utils/dates";
 import { invariant } from "~/utils/invariant";
 import { toDBBoolean } from "~/utils/sql";
@@ -41,14 +50,18 @@ import {
 	scrimsPage,
 	sendouQMatchPage,
 	teamPage,
+	tournamentAdminPage,
 	tournamentMatchPage,
 	tournamentPage,
 	tournamentRegisterPage,
+	tournamentStationsDisplayPage,
 	tournamentSubsPage,
 	userPage,
 } from "~/utils/urls";
 
 const MAX_RECENT_RUNS = 10;
+
+const BROADCAST_SCENARIO_TWITCH_ACCOUNT = "sendouink";
 
 const SCENARIO_CATEGORIES = [
 	"SendouQ",
@@ -90,6 +103,8 @@ interface ScenarioResult {
 	userId: number;
 	/** Where the scenario is seen. */
 	path: string;
+	/** Other pages of the scenario worth opening, the CLI prints them. */
+	links?: Array<{ label: string; path: string }>;
 }
 
 interface Scenario<
@@ -318,7 +333,7 @@ const SCENARIOS: Scenario[] = [
 			});
 			await TournamentFactory.startBracket(tournament.id);
 
-			const match = await firstPlayableMatch(tournament.id);
+			const match = await TournamentFactory.firstPlayableMatch(tournament.id);
 			const team = registeredTeams.find(
 				(registeredTeam) => registeredTeam.id === match.teamId,
 			);
@@ -329,6 +344,180 @@ const SCENARIOS: Scenario[] = [
 				path: tournamentMatchPage({
 					tournamentId: tournament.id,
 					matchId: match.matchId,
+				}),
+			};
+		},
+	}),
+	defineScenario({
+		id: "tournament-lan",
+		title: "Running a LAN tournament",
+		description:
+			"A LAN tournament at a venue, its bracket just started and the playable matches auto-assigned to its stations. You organize it, are its pool captain or captain the team of the first match, which is on Station 1 when there are stations.",
+		category: "Tournaments",
+		params: {
+			teams: teamsParam,
+			format: formatParam,
+			stations: numberParam("Stations", { min: 0, max: 8, default: 3 }),
+			role: selectParam(
+				"You are",
+				[
+					{ value: "organizer", label: "Organizer" },
+					{ value: "pool-captain", label: "Pool captain" },
+					{ value: "player", label: "Player" },
+				],
+				"organizer",
+			),
+		},
+		run: async ({ teams, format, stations, role }) => {
+			const [organizerId, poolCaptainId] = await freshUserIds(2);
+			const tournament = await TournamentFactory.create({
+				authorId: organizerId,
+				bracketProgression: BRACKET_FORMATS[format],
+				startTimes: [dateToDatabaseTimestamp(subMinutes(new Date(), 30))],
+			});
+			await CalendarEventVenueFactory.create({ eventId: tournament.eventId });
+			await TournamentStaffFactory.create({
+				tournamentId: tournament.id,
+				userId: poolCaptainId,
+				role: "POOL_CAPTAIN",
+			});
+			await TournamentStationFactory.createMany(stations, (index) => ({
+				tournamentId: tournament.id,
+				name: `Station ${index + 1}`,
+			}));
+			const registeredTeams = await registerTeams(tournament.id, teams, {
+				isCheckedIn: true,
+			});
+			await TournamentFactory.startBracket(tournament.id);
+			await TournamentMatchStationFactory.autoAssign(tournament.id);
+
+			const boardPath = `${tournamentAdminPage(tournament.id)}/board`;
+			const links = [
+				{ label: "Stations board", path: boardPath },
+				{
+					label: "Display screen",
+					path: tournamentStationsDisplayPage(tournament.id),
+				},
+			];
+
+			if (role !== "player") {
+				return {
+					userId: role === "organizer" ? organizerId : poolCaptainId,
+					path: boardPath,
+					links,
+				};
+			}
+
+			const match = await TournamentFactory.firstPlayableMatch(tournament.id);
+			const team = registeredTeams.find(
+				(registeredTeam) => registeredTeam.id === match.teamId,
+			);
+			invariant(team, "Match team is not one of the registered teams");
+
+			return {
+				userId: team.ownerUserId,
+				path: tournamentMatchPage({
+					tournamentId: tournament.id,
+					matchId: match.matchId,
+				}),
+				links,
+			};
+		},
+	}),
+	defineScenario({
+		id: "tournament-broadcast",
+		title: "Broadcasting a tournament",
+		description:
+			"An organization's tournament with the bracket started, optionally some rounds played, and its first match left to play cast on a Twitch channel with the program URL generated. You organize or stream it and land on the channel's broadcast dashboard.",
+		category: "Tournaments",
+		params: {
+			teams: teamsParam,
+			format: formatParam,
+			roundsPlayed: numberParam("Rounds played", {
+				min: 0,
+				max: 10,
+				default: 0,
+			}),
+			role: selectParam(
+				"You are",
+				[
+					{ value: "organizer", label: "Organizer" },
+					{ value: "streamer", label: "Streamer" },
+				],
+				"organizer",
+			),
+		},
+		run: async ({ teams, format, roundsPlayed, role }) => {
+			const [organizerId, streamerId] = await freshUserIds(2);
+			const organization = await TournamentOrganizationFactory.create({
+				ownerId: organizerId,
+				name: `Broadcast org ${freshSuffix()}`,
+			});
+			const tournament = await TournamentFactory.createBroadcasting(
+				{
+					authorId: organizerId,
+					organizationId: organization.id,
+					bracketProgression: BRACKET_FORMATS[format],
+					startTimes: [dateToDatabaseTimestamp(subMinutes(new Date(), 30))],
+				},
+				{
+					teamRosters: await freshTeamRosters(teams),
+					twitchAccount: BROADCAST_SCENARIO_TWITCH_ACCOUNT,
+					roundsPlayed,
+					programUserId: role === "streamer" ? streamerId : organizerId,
+				},
+			);
+			if (role === "streamer") {
+				await TournamentStaffFactory.create({
+					tournamentId: tournament.id,
+					userId: streamerId,
+					role: "STREAMER",
+				});
+			}
+
+			const broadcastPage = {
+				tournamentId: tournament.id,
+				slug: BROADCAST_SCENARIO_TWITCH_ACCOUNT,
+			};
+			return {
+				userId: role === "streamer" ? streamerId : organizerId,
+				path: broadcastDashboardPage(broadcastPage),
+				links: [
+					{
+						label: "Program (OBS)",
+						path: broadcastProgramPage(tournament.programKey),
+					},
+				],
+			};
+		},
+	}),
+	defineScenario({
+		id: "tournament-broadcast-design",
+		title: "Designing broadcast overlays",
+		description:
+			"An organization's tournament with only a Twitch cast channel, no teams or bracket, as the designer previews a mock broadcast. You organize it and land on the channel's broadcast design page.",
+		category: "Tournaments",
+		params: {},
+		run: async () => {
+			const [organizerId] = await freshUserIds(1);
+			const organization = await TournamentOrganizationFactory.create({
+				ownerId: organizerId,
+				name: `Broadcast org ${freshSuffix()}`,
+			});
+			const tournament = await TournamentFactory.create({
+				authorId: organizerId,
+				organizationId: organization.id,
+			});
+			await TournamentFactory.addCastAccount({
+				tournamentId: tournament.id,
+				twitchAccount: BROADCAST_SCENARIO_TWITCH_ACCOUNT,
+			});
+
+			return {
+				userId: organizerId,
+				path: broadcastDesignPage({
+					tournamentId: tournament.id,
+					slug: BROADCAST_SCENARIO_TWITCH_ACCOUNT,
 				}),
 			};
 		},
@@ -1163,6 +1352,16 @@ async function registerTeams(
 	return teams;
 }
 
+/** Full rosters of fresh users, one per team. */
+async function freshTeamRosters(count: number) {
+	const rosters: number[][] = [];
+	for (let teamNth = 1; teamNth <= count; teamNth++) {
+		rosters.push(await freshUserIds(FULL_GROUP_SIZE));
+	}
+
+	return rosters;
+}
+
 /** Users with a filled match profile, as the LFG cards show them. */
 async function freshShowcaseUserIds(count: number) {
 	const userIds: number[] = [];
@@ -1223,24 +1422,6 @@ async function lookingGroupIds(
 	}
 
 	return groupIds;
-}
-
-/** First match of the started bracket with two teams, i.e. not a BYE. */
-async function firstPlayableMatch(tournamentId: number) {
-	const tournament = await tournamentFromDB(tournamentId);
-	const match = tournament
-		.bracketByIdx(0)
-		?.data.match.find(
-			(candidate) =>
-				typeof candidate.opponent1?.id === "number" &&
-				typeof candidate.opponent2?.id === "number",
-		);
-	invariant(
-		typeof match?.opponent1?.id === "number",
-		"Started bracket has no playable match",
-	);
-
-	return { matchId: match.id, teamId: match.opponent1.id };
 }
 
 /** A lobby that started half an hour ago with everyone in `playerIds` checked in, the first hosting. */
